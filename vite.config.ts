@@ -23,6 +23,9 @@ export default defineConfig(() => {
     },
     optimizeDeps: {
       holdUntilCrawlEnd: false,
+      esbuildOptions: {
+        sourcemap: false,
+      },
     },
   };
 });
