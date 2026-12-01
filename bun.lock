@@ -19,7 +19,6 @@
         "jszip": "^3.10.2",
         "leaflet": "^1.9.4",
         "lucide-react": "^0.546.0",
-        "motion": "^12.23.24",
         "pdf-lib": "^1.17.1",
         "qrcode": "^1.5.4",
         "react": "^19.0.1",
@@ -32,10 +31,8 @@
         "@types/node": "^22.14.0",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
-        "autoprefixer": "^10.4.21",
         "esbuild": "^0.25.0",
         "tailwindcss": "^4.1.14",
-        "tsx": "^4.21.0",
         "typescript": "~5.8.2",
       },
     },
@@ -209,8 +206,6 @@
 
     "array-flatten": ["array-flatten@1.1.1", "", {}, ""],
 
-    "autoprefixer": ["autoprefixer@10.6.2", "", { "dependencies": { "browserslist": "^4.28.9", "caniuse-lite": "^1.0.30001810", "fraction.js": "^5.3.4", "picocolors": "^1.1.1", "postcss-value-parser": "^4.2.0" }, "peerDependencies": { "postcss": "^8.1.0" }, "bin": "bin/autoprefixer" }, ""],
-
     "base64-arraybuffer": ["base64-arraybuffer@1.0.2", "", {}, ""],
 
     "base64-js": ["base64-js@1.5.1", "", {}, ""],
@@ -327,10 +322,6 @@
 
     "forwarded": ["forwarded@0.2.0", "", {}, ""],
 
-    "fraction.js": ["fraction.js@5.3.4", "", {}, ""],
-
-    "framer-motion": ["framer-motion@12.43.0", "", { "dependencies": { "motion-dom": "^12.43.0", "motion-utils": "^12.39.0", "tslib": "^2.4.0" }, "peerDependencies": { "@emotion/is-prop-valid": "*", "react": "^18.0.0 || ^19.0.0", "react-dom": "^18.0.0 || ^19.0.0" }, "optionalPeers": ["@emotion/is-prop-valid", "react", "react-dom"] }, ""],
-
     "fresh": ["fresh@0.5.2", "", {}, ""],
 
     "function-bind": ["function-bind@1.1.2", "", {}, ""],
@@ -433,12 +424,6 @@
 
     "mime-types": ["mime-types@2.1.35", "", { "dependencies": { "mime-db": "1.52.0" } }, ""],
 
-    "motion": ["motion@12.43.0", "", { "dependencies": { "framer-motion": "^12.43.0", "tslib": "^2.4.0" }, "peerDependencies": { "@emotion/is-prop-valid": "*", "react": "^18.0.0 || ^19.0.0", "react-dom": "^18.0.0 || ^19.0.0" }, "optionalPeers": ["@emotion/is-prop-valid", "react", "react-dom"] }, ""],
-
-    "motion-dom": ["motion-dom@12.43.0", "", { "dependencies": { "motion-utils": "^12.39.0" } }, ""],
-
-    "motion-utils": ["motion-utils@12.39.0", "", {}, ""],
-
     "ms": ["ms@2.0.0", "", {}, ""],
 
     "nanoid": ["nanoid@3.3.20", "", { "bin": "bin/nanoid.cjs" }, ""],
@@ -482,8 +467,6 @@
     "pngjs": ["pngjs@5.0.0", "", {}, ""],
 
     "postcss": ["postcss@8.5.32", "", { "dependencies": { "nanoid": "^3.3.20", "picocolors": "^1.1.1", "source-map-js": "^1.2.2" } }, ""],
-
-    "postcss-value-parser": ["postcss-value-parser@4.2.0", "", {}, ""],
 
     "process-nextick-args": ["process-nextick-args@2.0.1", "", {}, ""],
 
@@ -571,9 +554,7 @@
 
     "toidentifier": ["toidentifier@1.0.1", "", {}, ""],
 
-    "tslib": ["tslib@2.8.1", "", {}, ""],
-
-    "tsx": ["tsx@4.23.15", "", { "dependencies": { "esbuild": "~0.28.0" }, "optionalDependencies": { "fsevents": "~2.3.3" }, "bin": "dist/cli.mjs" }, ""],
+    "tslib": ["tslib@1.14.1", "", {}, ""],
 
     "type-is": ["type-is@1.6.18", "", { "dependencies": { "media-typer": "0.3.0", "mime-types": "~2.1.24" } }, ""],
 
@@ -615,6 +596,16 @@
 
     "@babel/traverse/debug": ["debug@4.4.3", "", { "dependencies": { "ms": "^2.1.3" } }, ""],
 
+    "@supabase/auth-js/tslib": ["tslib@2.8.1", "", {}, ""],
+
+    "@supabase/functions-js/tslib": ["tslib@2.8.1", "", {}, ""],
+
+    "@supabase/postgrest-js/tslib": ["tslib@2.8.1", "", {}, ""],
+
+    "@supabase/realtime-js/tslib": ["tslib@2.8.1", "", {}, ""],
+
+    "@supabase/storage-js/tslib": ["tslib@2.8.1", "", {}, ""],
+
     "@tailwindcss/oxide-wasm32-wasi/@emnapi/core": ["@emnapi/core@1.11.3", "", { "dependencies": { "@emnapi/wasi-threads": "1.2.3", "tslib": "^2.4.0" }, "bundled": true }, ""],
 
     "@tailwindcss/oxide-wasm32-wasi/@emnapi/runtime": ["@emnapi/runtime@1.11.3", "", { "dependencies": { "tslib": "^2.4.0" }, "bundled": true }, ""],
@@ -631,22 +622,16 @@
 
     "https-proxy-agent/debug": ["debug@4.4.3", "", { "dependencies": { "ms": "^2.1.3" } }, ""],
 
-    "pdf-lib/tslib": ["tslib@1.14.1", "", {}, ""],
-
     "readable-stream/safe-buffer": ["safe-buffer@5.1.2", "", {}, ""],
 
     "send/ms": ["ms@2.1.3", "", {}, ""],
 
     "string_decoder/safe-buffer": ["safe-buffer@5.1.2", "", {}, ""],
 
-    "tsx/esbuild": ["esbuild@0.28.2", "", { "optionalDependencies": { "@esbuild/aix-ppc64": "0.28.2", "@esbuild/android-arm": "0.28.2", "@esbuild/android-arm64": "0.28.2", "@esbuild/android-x64": "0.28.2", "@esbuild/darwin-arm64": "0.28.2", "@esbuild/darwin-x64": "0.28.2", "@esbuild/freebsd-arm64": "0.28.2", "@esbuild/freebsd-x64": "0.28.2", "@esbuild/linux-arm": "0.28.2", "@esbuild/linux-arm64": "0.28.2", "@esbuild/linux-ia32": "0.28.2", "@esbuild/linux-loong64": "0.28.2", "@esbuild/linux-mips64el": "0.28.2", "@esbuild/linux-ppc64": "0.28.2", "@esbuild/linux-riscv64": "0.28.2", "@esbuild/linux-s390x": "0.28.2", "@esbuild/linux-x64": "0.28.2", "@esbuild/netbsd-arm64": "0.28.2", "@esbuild/netbsd-x64": "0.28.2", "@esbuild/openbsd-arm64": "0.28.2", "@esbuild/openbsd-x64": "0.28.2", "@esbuild/openharmony-arm64": "0.28.2", "@esbuild/sunos-x64": "0.28.2", "@esbuild/win32-arm64": "0.28.2", "@esbuild/win32-ia32": "0.28.2", "@esbuild/win32-x64": "0.28.2" }, "hasInstallScript": true, "bin": "bin/esbuild" }, ""],
-
     "@babel/core/debug/ms": ["ms@2.1.3", "", {}, ""],
 
     "@babel/traverse/debug/ms": ["ms@2.1.3", "", {}, ""],
 
     "https-proxy-agent/debug/ms": ["ms@2.1.3", "", {}, ""],
-
-    "tsx/esbuild/@esbuild/linux-x64": ["@esbuild/linux-x64@0.28.2", "", { "os": "linux", "cpu": "x64" }, ""],
   }
 }

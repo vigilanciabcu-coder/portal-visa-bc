@@ -2,6 +2,11 @@ import type { Express, Request, Response } from 'express';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
 
 // Lazy Gemini client
 let aiClient: any = null;
@@ -830,6 +835,84 @@ Responda em tom formal, objetivo, estritamente em Português do Brasil.
     saveHabiteSeSequence(state);
 
     res.json({ sucesso: true, registro });
+  });
+
+  // 8. Exportar código-fonte limpo do projeto em .zip (sem .env, node_modules, .git ou dist)
+  router.get('/project/export-zip', async (_req: Request, res: Response) => {
+    const rootDir = process.cwd();
+    const tmpZipPath = path.join(
+      os.tmpdir(),
+      `portal-visa-bc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.zip`
+    );
+
+    const pyScript = `
+import os, sys, zipfile
+
+root = os.path.abspath(sys.argv[1])
+out_zip = os.path.abspath(sys.argv[2])
+
+EXCLUDE_DIRS = {'node_modules', '.git', 'dist', '.next', '.aistudio', '.vercel', '__pycache__'}
+
+def should_skip_dir(rel_dir):
+    norm = rel_dir.replace('\\\\', '/').strip('/')
+    if not norm or norm == '.':
+        return False
+    parts = norm.split('/')
+    if any(p in EXCLUDE_DIRS for p in parts):
+        return True
+    if norm == 'public/assets/aistudio' or norm.startswith('public/assets/aistudio/'):
+        return True
+    return False
+
+def should_skip_file(filename):
+    if filename.startswith('.env') and filename != '.env.example':
+        return True
+    if filename.endswith('.log') or filename.endswith('.tmp'):
+        return True
+    return False
+
+with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        dirnames[:] = [
+            d for d in dirnames
+            if not should_skip_dir(d if rel_dir == '.' else os.path.join(rel_dir, d))
+        ]
+        if should_skip_dir(rel_dir):
+            continue
+        for fname in filenames:
+            if should_skip_file(fname):
+                continue
+            full_path = os.path.join(dirpath, fname)
+            rel_path = fname if rel_dir == '.' else os.path.join(rel_dir, fname)
+            zf.write(full_path, rel_path.replace('\\\\', '/'))
+`;
+
+    try {
+      await execFileAsync('python3', ['-c', pyScript, rootDir, tmpZipPath], {
+        timeout: 25000,
+      });
+      const zipBuffer = fs.readFileSync(tmpZipPath);
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="portal-visa-bc-${stamp}.zip"`
+      );
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.send(zipBuffer);
+    } catch (err: any) {
+      console.error('[Export ZIP Error]:', err);
+      res.status(500).json({
+        error: err?.message || 'Não foi possível gerar o arquivo ZIP do projeto.',
+      });
+    } finally {
+      try {
+        if (fs.existsSync(tmpZipPath)) fs.unlinkSync(tmpZipPath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
   });
 
   return router;
