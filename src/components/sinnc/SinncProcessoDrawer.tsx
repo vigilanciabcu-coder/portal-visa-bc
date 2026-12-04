@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  CcpuEstoqueItem,
   ProcessoItem,
   ProcessoStatus,
   TipoParecerTecnico,
@@ -7,8 +8,26 @@ import {
   ParecerTecnicoItem,
   TramitacaoItem,
 } from '../../types';
-import { X, FileCheck2, Clock, MapPin, Building2, Send, CheckCircle2 } from 'lucide-react';
+import {
+  X,
+  FileCheck2,
+  Clock,
+  MapPin,
+  Building2,
+  Send,
+  CheckCircle2,
+  Package,
+  Plus,
+  Trash2,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import { ExternalUserScope, formatShortBrDate } from './sinncTypes';
+import {
+  baixarProdutosDemanda,
+  formatarSiglaUnidade,
+  getLocalCcpuEstoqueItens,
+} from '../../lib/ccpuEstoqueService';
 
 interface SinncProcessoDrawerProps {
   processo: ProcessoItem | null;
@@ -40,6 +59,10 @@ export const SinncProcessoDrawer: React.FC<SinncProcessoDrawerProps> = ({
   const [cumprimentoTexto, setCumprimentoTexto] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [mostrarBaixaEstoque, setMostrarBaixaEstoque] = useState(false);
+  const [estoqueItens, setEstoqueItens] = useState<CcpuEstoqueItem[]>(() => getLocalCcpuEstoqueItens());
+  const [consumoRows, setConsumoRows] = useState<{ itemId: string; quantidade: string }[]>([]);
+  const [baixaResumo, setBaixaResumo] = useState<string | null>(null);
 
   if (!processo) return null;
 
@@ -58,6 +81,33 @@ export const SinncProcessoDrawer: React.FC<SinncProcessoDrawerProps> = ({
       const autorCargo = currentUser?.cargo || 'Auditor Fiscal';
       const autorMat = currentUser?.matricula || 'DVIS';
 
+      let baixaTexto = '';
+      if (novoStatus === 'DEFERIDO') {
+        const itensParaBaixa = consumoRows
+          .map((r) => ({ itemId: r.itemId, quantidade: Number(r.quantidade) }))
+          .filter((r) => r.itemId && Number.isFinite(r.quantidade) && r.quantidade > 0);
+        if (itensParaBaixa.length > 0) {
+          const resultado = await baixarProdutosDemanda(itensParaBaixa, {
+            motivo: `Baixa automática ao finalizar demanda ${processo.num_processo || processo.id}`,
+            protocolo: processo.num_processo || processo.id,
+            responsavel: autorNome,
+          });
+          setEstoqueItens(resultado.itens);
+          const resumoLista = itensParaBaixa
+            .map((b) => {
+              const found = resultado.itens.find((i) => i.id === b.itemId);
+              return found
+                ? `${b.quantidade} ${formatarSiglaUnidade(found.unidade_medida || found.unidade)} de ${found.nome}`
+                : `${b.quantidade}x ${b.itemId}`;
+            })
+            .join(', ');
+          baixaTexto = ` · Baixa almoxarifado: ${resumoLista}`;
+          setBaixaResumo(resumoLista);
+          setConsumoRows([]);
+          setMostrarBaixaEstoque(false);
+        }
+      }
+
       const novoParecer: ParecerTecnicoItem = {
         id: `par-${Date.now()}`,
         autor_nome: autorNome,
@@ -66,7 +116,7 @@ export const SinncProcessoDrawer: React.FC<SinncProcessoDrawerProps> = ({
         autor_email: currentUser?.email,
         data_hora: nowIso,
         tipo_parecer: tipoParecer,
-        parecer_texto: parecerTexto.trim(),
+        parecer_texto: `${parecerTexto.trim()}${baixaTexto}`,
         novo_status: novoStatus,
         assinatura_digital: `Assinado digitalmente por ${autorNome} em ${new Date().toLocaleString('pt-BR')}`,
         codigo_autenticacao: authCode,
@@ -77,7 +127,7 @@ export const SinncProcessoDrawer: React.FC<SinncProcessoDrawerProps> = ({
         data_hora: nowIso,
         tipo: 'PARECER_EMITIDO',
         titulo: `Parecer técnico: ${tipoParecer}`,
-        descricao: parecerTexto.trim(),
+        descricao: `${parecerTexto.trim()}${baixaTexto}`,
         responsavel_nome: autorNome,
         responsavel_cargo: autorCargo,
         responsavel_matricula: autorMat,
@@ -336,6 +386,105 @@ export const SinncProcessoDrawer: React.FC<SinncProcessoDrawerProps> = ({
                   className="!text-xs !font-normal !py-2 !px-3 !rounded-md !border-slate-300"
                 />
               </div>
+
+              {novoStatus === 'DEFERIDO' && (
+                <div className="border border-slate-200 rounded-md bg-[#f8fafc] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !mostrarBaixaEstoque;
+                      setMostrarBaixaEstoque(next);
+                      if (next) {
+                        const fresh = getLocalCcpuEstoqueItens();
+                        setEstoqueItens(fresh);
+                        if (consumoRows.length === 0 && fresh.length > 0) {
+                          setConsumoRows([{ itemId: fresh[0].id, quantidade: '1' }]);
+                        }
+                      }
+                    }}
+                    className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-slate-700 hover:bg-slate-100/70 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5 text-[#3b6d96]" />
+                      <span>Baixa no Almoxarifado CCPU (Produtos / EPIs Consumidos)</span>
+                    </span>
+                    {mostrarBaixaEstoque ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+
+                  {mostrarBaixaEstoque && (
+                    <div className="p-3 border-t border-slate-200 bg-white space-y-2">
+                      <p className="text-[11px] text-slate-500">
+                        Opcional: ao salvar como Deferido, os itens abaixo serão descontados automaticamente do estoque.
+                      </p>
+                      {consumoRows.map((row, idx) => {
+                        const itemInfo = estoqueItens.find((i) => i.id === row.itemId);
+                        return (
+                          <div key={idx} className="flex items-center gap-2">
+                            <select
+                              value={row.itemId}
+                              onChange={(e) =>
+                                setConsumoRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, itemId: e.target.value } : r))
+                                )
+                              }
+                              className="flex-1 !text-xs !py-1.5 !px-2 !rounded-md !border-slate-300"
+                            >
+                              {estoqueItens.map((it) => (
+                                <option key={it.id} value={it.id}>
+                                  {it.nome} (Saldo: {it.quantidade_atual} {formatarSiglaUnidade(it.unidade_medida || it.unidade)})
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              value={row.quantidade}
+                              onChange={(e) =>
+                                setConsumoRows((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, quantidade: e.target.value } : r))
+                                )
+                              }
+                              placeholder="Qtd"
+                              className="w-24 !text-xs !py-1.5 !px-2 !rounded-md !border-slate-300 text-right tabular-nums"
+                            />
+                            <span className="text-[11px] text-slate-500 w-7 shrink-0">
+                              {itemInfo ? formatarSiglaUnidade(itemInfo.unidade_medida || itemInfo.unidade) : 'un'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setConsumoRows((prev) => prev.filter((_, i) => i !== idx))}
+                              className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                              title="Remover linha"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConsumoRows((prev) => [
+                            ...prev,
+                            { itemId: estoqueItens[0]?.id || '', quantidade: '1' },
+                          ])
+                        }
+                        className="text-[11px] font-medium text-[#3b6d96] hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Adicionar produto / EPI consumido</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {baixaResumo && (
+                <div className="px-3 py-2 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800">
+                  Baixa automática registrada no almoxarifado: {baixaResumo}
+                </div>
+              )}
 
               <div className="flex justify-end">
                 <button

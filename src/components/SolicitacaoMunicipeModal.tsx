@@ -27,7 +27,8 @@ import {
 import { BAIRROS_BC } from '../data/mockData';
 import { ProcessoItem, TramitacaoItem, UserProfile, isUserMaster } from '../types';
 import { gerarProximoProtocolo } from '../lib/protocoloService';
-import { fetchCnpj } from '../lib/cnpjService';
+import { CnpjData, fetchCnpj } from '../lib/cnpjService';
+import { cleanDoc, upsertContribuinteFromCnpjOrForm } from '../lib/pastaVisaService';
 
 export interface ServicoIdeiaItem {
   id: string;
@@ -266,11 +267,16 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
   const [cpfCnpj, setCpfCnpj] = useState(currentUser?.cpf || currentUser?.cnpj || '');
   const [razaoSocial, setRazaoSocial] = useState('');
   const [nomeFantasia, setNomeFantasia] = useState('');
+  const [proprietario, setProprietario] = useState('');
   const [telefone, setTelefone] = useState(currentUser?.telefone || '');
   const [email, setEmail] = useState(currentUser?.email || '');
   const [bairro, setBairro] = useState('Centro');
   const [endereco, setEndereco] = useState('');
   const [numeroComplemento, setNumeroComplemento] = useState('');
+  const [cep, setCep] = useState('');
+  const [municipio, setMunicipio] = useState('');
+  const [estado, setEstado] = useState('');
+  const [rfSnapshot, setRfSnapshot] = useState<CnpjData | null>(null);
   const [descricaoDetalhada, setDescricaoDetalhada] = useState('');
   const [fotosAnexas, setFotosAnexas] = useState<string[]>([]);
   const [termoAceite, setTermoAceite] = useState(false);
@@ -354,10 +360,22 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
           try {
             const dataCnpj = await fetchCnpj(cleanVal);
             if (dataCnpj && dataCnpj.razao) {
+              setRfSnapshot(dataCnpj);
               encontrou = true;
               fonte = fonte
                 ? `${fonte} + Receita Federal (CNPJ)`
                 : 'Receita Federal / Cadastro Nacional da Pessoa Jurídica';
+
+              const ownerRf = (dataCnpj.nome_proprietario || dataCnpj.responsavel || '').trim();
+              const isGenericOwner = (val?: string) => {
+                const u = String(val || '').trim().toUpperCase();
+                return (
+                  !u ||
+                  u === 'RESPONSÁVEL CADASTRADO' ||
+                  u === 'PROPRIETÁRIO CADASTRADO' ||
+                  u === 'PROPRIETÁRIO RESPONSÁVEL'
+                );
+              };
 
               if (forcarSobrescrever || !razaoSocial) {
                 setRazaoSocial(dataCnpj.razao);
@@ -365,17 +383,18 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
               if (forcarSobrescrever || !nomeFantasia) {
                 setNomeFantasia(dataCnpj.nome_fantasia || dataCnpj.razao);
               }
+              if (ownerRf && !isGenericOwner(ownerRf) && (forcarSobrescrever || isGenericOwner(proprietario))) {
+                setProprietario(ownerRf);
+              } else if (ownerRf && forcarSobrescrever && !proprietario) {
+                setProprietario(ownerRf);
+              }
               if (
                 forcarSobrescrever ||
                 !nomeRequerente ||
                 nomeRequerente === currentUser?.nome_completo
               ) {
-                if (
-                  dataCnpj.responsavel &&
-                  dataCnpj.responsavel !== 'RESPONSÁVEL CADASTRADO' &&
-                  dataCnpj.responsavel !== 'PROPRIETÁRIO CADASTRADO'
-                ) {
-                  setNomeRequerente(dataCnpj.responsavel);
+                if (!isGenericOwner(ownerRf)) {
+                  setNomeRequerente(ownerRf);
                 } else if (!nomeRequerente) {
                   setNomeRequerente(dataCnpj.razao);
                 }
@@ -384,7 +403,17 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
                 setEndereco(dataCnpj.rua_api || '');
               }
               if (forcarSobrescrever || !numeroComplemento) {
-                setNumeroComplemento(dataCnpj.num_api || '');
+                const numComp = [dataCnpj.num_api, dataCnpj.complemento].filter(Boolean).join(' - ');
+                setNumeroComplemento(numComp);
+              }
+              if ((forcarSobrescrever || !cep) && dataCnpj.cep) {
+                setCep(dataCnpj.cep);
+              }
+              if ((forcarSobrescrever || !municipio) && dataCnpj.municipio) {
+                setMunicipio(dataCnpj.municipio);
+              }
+              if ((forcarSobrescrever || !estado) && dataCnpj.estado) {
+                setEstado(dataCnpj.estado);
               }
               if (dataCnpj.bairro) {
                 const bFound = BAIRROS_BC.find(
@@ -534,7 +563,7 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
     if (e.target) e.target.value = '';
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!nomeRequerente.trim() || !cpfCnpj.trim() || !endereco.trim()) {
@@ -547,6 +576,31 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
       return;
     }
 
+    const cleanDocVal = cleanDoc(cpfCnpj);
+    const syncContrib =
+      cleanDocVal.length === 11 || cleanDocVal.length === 14
+        ? await upsertContribuinteFromCnpjOrForm(
+            cleanDocVal,
+            {
+              razao_social: razaoSocial.trim() || nomeRequerente.trim().toUpperCase(),
+              nome_fantasia: nomeFantasia.trim() || razaoSocial.trim() || nomeRequerente.trim(),
+              nome_proprietario: proprietario.trim() || nomeRequerente.trim(),
+              responsavel: proprietario.trim() || nomeRequerente.trim(),
+              endereco: endereco.trim(),
+              numero_complemento: numeroComplemento.trim(),
+              bairro: bairro || 'Centro',
+              cep: cep.trim(),
+              municipio: municipio.trim(),
+              estado: estado.trim(),
+              telefone: telefone.trim(),
+              email: email.trim(),
+              cnaes: rfSnapshot?.cnaes,
+            },
+            rfSnapshot
+          )
+        : null;
+
+    const synced = syncContrib?.contribuinte;
     const agora = new Date();
     // 🏛️ Regra Oficial VISA: Pelo menos 6 dígitos antes do ano (XXXXXX/AAAA) com reinício automático a cada novo ano
     let procsLista: ProcessoItem[] = processosExistentes && processosExistentes.length > 0 ? processosExistentes : [];
@@ -560,12 +614,13 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
     const dataHoraStr = agora.toLocaleDateString('pt-BR') + ' às ' + agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const dataIso = agora.toISOString().split('T')[0];
 
+    const finalProprietario = proprietario.trim() || synced?.nome_proprietario || nomeRequerente.trim();
     const tramitacaoInicial: TramitacaoItem = {
       id: `tram-sol-${Date.now()}`,
       data_hora: agora.toISOString().replace('T', ' ').substring(0, 16),
       tipo: 'PROTOCOLO_CRIADO',
       titulo: `Solicitação Sanitária Protocolada pelo Munícipe (${servicoSelecionado.titulo})`,
-      descricao: `Demanda recebida via Portal do Munícipe sob protocolo oficial ${novoProtocolo}. Serviço solicitado: "${servicoSelecionado.titulo}". Detalhes da solicitação: "${descricaoDetalhada || 'Abertura de processo sanitário'}". Requerente: ${nomeRequerente} (Doc: ${cpfCnpj}). Aguardando triagem pela Diretoria da VISA.`,
+      descricao: `Demanda recebida via Portal do Munícipe sob protocolo oficial ${novoProtocolo}. Serviço solicitado: "${servicoSelecionado.titulo}". Detalhes da solicitação: "${descricaoDetalhada || 'Abertura de processo sanitário'}". Requerente/Proprietário: ${finalProprietario} (Doc: ${cpfCnpj}). Aguardando triagem pela Diretoria da VISA.`,
       responsavel_nome: nomeRequerente,
       responsavel_cargo: 'REQUERENTE / CIDADÃO',
       setor_origem: 'PORTAL DO CIDADÃO',
@@ -573,6 +628,7 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
       status_processo_momento: 'EM ANÁLISE'
     };
 
+    const finalEndereco = `${endereco.trim()}${numeroComplemento.trim() ? `, nº ${numeroComplemento.trim()}` : ''}` || synced?.endereco || '';
     const novoProcesso: ProcessoItem = {
       id: `proc-mun-${Date.now()}`,
       num_processo: novoProtocolo,
@@ -580,12 +636,17 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
       data_protocolo: dataIso,
       data_entrada: dataIso,
       cnpj_cpf: cpfCnpj.trim(),
-      razao_social: razaoSocial.trim() || nomeRequerente.trim().toUpperCase(),
-      nome_fantasia: nomeFantasia.trim() || razaoSocial.trim() || nomeRequerente.trim(),
+      razao_social: razaoSocial.trim() || synced?.razao_social || nomeRequerente.trim().toUpperCase(),
+      nome_fantasia: nomeFantasia.trim() || synced?.nome_fantasia || razaoSocial.trim() || nomeRequerente.trim(),
       assunto: `[SOLICITAÇÃO MUNÍCIPE] ${servicoSelecionado.titulo}`,
-      bairro: bairro || 'Centro',
-      endereco: `${endereco.trim()}${numeroComplemento.trim() ? `, nº ${numeroComplemento.trim()}` : ''}`,
+      bairro: bairro || synced?.bairro || 'Centro',
+      endereco: finalEndereco,
       numero_complemento: numeroComplemento.trim(),
+      cep: cep.trim() || synced?.cep || undefined,
+      municipio: municipio.trim() || synced?.municipio || undefined,
+      estado: estado.trim() || synced?.estado || undefined,
+      cnaes: rfSnapshot?.cnaes || synced?.cnaes,
+      situacao_cadastral: rfSnapshot?.situacao_cadastral || synced?.situacao_cadastral || 'ATIVA',
       fiscal_responsavel: 'A Distribuir (Triagem Diretoria)',
       status: 'EM ANÁLISE',
       setor: 'OUVIDORIA / ATENDIMENTO AO CIDADÃO',
@@ -593,9 +654,10 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
       grau_risco: servicoSelecionado.grauRiscoSugerido,
       prioridade_demanda: servicoSelecionado.grauRiscoSugerido === 'ALTO RISCO' ? 'ALTA' : 'NORMAL',
       tipo_servico: servicoSelecionado.titulo,
-      telefone: telefone.trim(),
-      email: email.trim(),
-      observacoes: `[SOLICITAÇÃO ONLINE DO MUNÍCIPE]: ${descricaoDetalhada || 'Sem observações adicionais'}. Contato: ${telefone} | ${email}`,
+      telefone: telefone.trim() || synced?.telefone,
+      email: email.trim() || synced?.email,
+      solicitante_nome: finalProprietario,
+      observacoes: `[SOLICITAÇÃO ONLINE DO MUNÍCIPE]: ${descricaoDetalhada || 'Sem observações adicionais'}. Proprietário/Resp.: ${finalProprietario}. Contato: ${telefone} | ${email}`,
       tramitacoes: [tramitacaoInicial]
     };
 
@@ -613,10 +675,15 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
     setCpfCnpj(userDoc);
     setRazaoSocial('');
     setNomeFantasia('');
+    setProprietario('');
     setTelefone(currentUser?.telefone || '');
     setEmail(currentUser?.email || '');
     setEndereco(currentUser?.endereco || '');
     setNumeroComplemento('');
+    setCep('');
+    setMunicipio('');
+    setEstado('');
+    setRfSnapshot(null);
     setBairro(currentUser?.bairro || 'Centro');
     setDescricaoDetalhada('');
     setFotosAnexas([]);
@@ -1094,6 +1161,19 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Proprietário / Sócio Administrador
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Puxado da Receita Federal ao informar CNPJ"
+                      value={proprietario}
+                      onChange={(e) => setProprietario(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
                       E-mail para Notificações Oficiais
                     </label>
                     <input
@@ -1145,9 +1225,9 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
                     />
                   </div>
 
-                  <div className="sm:col-span-3">
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Complemento / Ponto de Referência
+                      Número / Complemento / Ponto de Referência
                     </label>
                     <input
                       type="text"
@@ -1155,6 +1235,19 @@ export const SolicitacaoMunicipeModal: React.FC<SolicitacaoMunicipeModalProps> =
                       value={numeroComplemento}
                       onChange={(e) => setNumeroComplemento(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      CEP
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="88330-000"
+                      value={cep}
+                      onChange={(e) => setCep(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 font-mono"
                     />
                   </div>
                 </div>

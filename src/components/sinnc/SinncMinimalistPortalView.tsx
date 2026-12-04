@@ -24,6 +24,9 @@ import {
   FlaskConical,
   Bug,
   Plus,
+  Package,
+  Lock,
+  Landmark,
 } from 'lucide-react';
 import {
   AlvaraSanitarioItem,
@@ -36,6 +39,8 @@ import {
   PastaVisaItem,
   ProcessoItem,
   SolicitacaoLaudoPotabilidadeItem,
+  getUserAlmoxarifadoScope,
+  userHasAccessToAlmoxarifado,
 } from '../../types';
 import {
   SinncNavId,
@@ -86,6 +91,19 @@ import { SinncDemoWorkflowModals, SinncWorkflowModalKind } from './SinncDemoWork
 import { SolicitacaoLaudoPotabilidadeModule } from '../SolicitacaoLaudoPotabilidadeModule';
 import { RelatorioColetaAguaModal } from '../RelatorioColetaAguaModal';
 import { LaudoOficialAguaModal } from '../LaudoOficialAguaModal';
+import {
+  getCcpuEstoqueAlertsSummary,
+  getLocalCcpuEstoqueItens,
+  normalizeSetorAlmoxarifado,
+} from '../../lib/ccpuEstoqueService';
+import {
+  CAPA_AGENDA_EVENT,
+  getAgendaHojeSummary,
+  loadCapaAgendaItens,
+  subscribeCapaAgendaRealtime,
+  syncCapaAgendaFromSupabase,
+} from '../../lib/capaAgendaService';
+import { SinncPrefeituraModal } from './SinncPrefeituraModal';
 
 import { resolveEffectiveTipoUsuario } from '../../types';
 
@@ -101,6 +119,7 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
   onSaveProcesso,
   onSaveFiscalizacao,
   onSaveEscalaItem,
+  onDeleteEscalaItem,
   onSaveFeirante,
   onSaveUser,
   onDeleteUser,
@@ -116,6 +135,9 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
     return 'painel';
   });
   const [openExtraTabs, setOpenExtraTabs] = useState<Exclude<SinncNavId, 'painel'>[]>([]);
+  const [configInitialSubTab, setConfigInitialSubTab] = useState<
+    'usuarios' | 'agenda_coletiva' | 'externos' | 'sistema'
+  >('usuarios');
   const [selectedProcesso, setSelectedProcesso] = useState<ProcessoItem | null>(null);
   const [selectedPasta, setSelectedPasta] = useState<PastaVisaItem | null>(null);
   const [compactDensity, setCompactDensity] = useState(false);
@@ -128,6 +150,7 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
   const [workflowModal, setWorkflowModal] = useState<SinncWorkflowModalKind>(null);
   const [workflowInitialPasta, setWorkflowInitialPasta] = useState<PastaVisaItem | null>(null);
   const [workflowInitialServicoId, setWorkflowInitialServicoId] = useState<string | null>(null);
+  const [prefeituraModalOpen, setPrefeituraModalOpen] = useState(false);
 
   // Modais originais do Laboratório (sem alterar telas do Lab)
   const [labSolicitarPasta, setLabSolicitarPasta] = useState<PastaVisaItem | null>(null);
@@ -164,6 +187,9 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
     getSolicitacoesPotabilidade()
   );
 
+  const [metaVersion, setMetaVersion] = useState(0);
+  const [selectedClientDoc, setSelectedClientDoc] = useState<string | null>(null);
+
   const refreshUnifiedState = () => {
     setPastas(loadAllPastasUnificadas());
     setAlvaras(loadAllAlvarasUnificados());
@@ -176,6 +202,7 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
     if (localContrib.length > 0) setContribuintes(localContrib);
     const localCid = safeReadLocalArray<CidadaoProfile>('visa_cidadaos');
     if (localCid.length > 0) setCidadaos(localCid);
+    setMetaVersion((v) => v + 1);
   };
 
   useEffect(() => {
@@ -196,31 +223,92 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
       if (res && res.length > 0) setCidadaos(res);
     });
 
+    void syncCapaAgendaFromSupabase().then(() => setMetaVersion((v) => v + 1));
+
     const unsubLab = subscribeSolicitacoesPotabilidade(() => {
       setSolicitacoesLab(getSolicitacoesPotabilidade());
     });
+    const unsubAgenda = subscribeCapaAgendaRealtime(() => {
+      setMetaVersion((v) => v + 1);
+    });
     const onCustomSync = () => refreshUnifiedState();
+    const onMetaSync = () => setMetaVersion((v) => v + 1);
     window.addEventListener('visa_pasta_updated', onCustomSync);
     window.addEventListener('visa_alvara_updated', onCustomSync);
     window.addEventListener('visa_habite_se_updated', onCustomSync);
     window.addEventListener('visa_pas_updated', onCustomSync);
     window.addEventListener('visa_contabilidades_updated', onCustomSync);
     window.addEventListener('visa_contribuintes_updated', onCustomSync);
+    window.addEventListener('visa_contab_meta_updated', onMetaSync);
+    window.addEventListener('visa_ccpu_estoque_updated', onMetaSync);
+    window.addEventListener(CAPA_AGENDA_EVENT, onMetaSync);
+    window.addEventListener('storage', onMetaSync);
     return () => {
       unsubLab();
+      unsubAgenda();
       window.removeEventListener('visa_pasta_updated', onCustomSync);
       window.removeEventListener('visa_alvara_updated', onCustomSync);
       window.removeEventListener('visa_habite_se_updated', onCustomSync);
       window.removeEventListener('visa_pas_updated', onCustomSync);
       window.removeEventListener('visa_contabilidades_updated', onCustomSync);
       window.removeEventListener('visa_contribuintes_updated', onCustomSync);
+      window.removeEventListener('visa_contab_meta_updated', onMetaSync);
+      window.removeEventListener('visa_ccpu_estoque_updated', onMetaSync);
+      window.removeEventListener(CAPA_AGENDA_EVENT, onMetaSync);
+      window.removeEventListener('storage', onMetaSync);
     };
   }, []);
 
-  const externalScope = useMemo(
+  const rawExternalScope = useMemo(
     () => resolveUserExternalScope(currentUser, contabilidades, contribuintes, cidadaos),
-    [currentUser, contabilidades, contribuintes, cidadaos]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentUser, contabilidades, contribuintes, cidadaos, pastas, metaVersion]
   );
+
+  const externalScope = useMemo(() => {
+    if (
+      rawExternalScope.mode === 'CONTABILIDADE' &&
+      selectedClientDoc &&
+      rawExternalScope.allowedDocs.includes(selectedClientDoc)
+    ) {
+      return {
+        ...rawExternalScope,
+        allowedDocs: [selectedClientDoc],
+        allPortfolioDocs: rawExternalScope.allowedDocs,
+        selectedClientDoc,
+        primaryDoc: selectedClientDoc,
+      };
+    }
+    return {
+      ...rawExternalScope,
+      selectedClientDoc: null,
+      allPortfolioDocs: rawExternalScope.allowedDocs,
+    };
+  }, [rawExternalScope, selectedClientDoc]);
+
+  const activeClientMeta = useMemo(() => {
+    if (rawExternalScope.mode !== 'CONTABILIDADE' || !selectedClientDoc) return null;
+    return rawExternalScope.contabilidadeClientes?.find((c) => c.docLimpo === selectedClientDoc) || null;
+  }, [rawExternalScope, selectedClientDoc]);
+
+  const portfolioPastas = useMemo(() => {
+    if (rawExternalScope.mode !== 'CONTABILIDADE') return scopedPastasPlaceholder();
+    return pastas.filter((pt) => docMatchesExternalScope(pt.cpf_cnpj_limpo || pt.cnpj_cpf, rawExternalScope));
+  }, [pastas, rawExternalScope]);
+
+  const portfolioAlvaras = useMemo(() => {
+    if (rawExternalScope.mode !== 'CONTABILIDADE') return [];
+    return alvaras.filter((a) => docMatchesExternalScope(a.cpf_cnpj_limpo || a.cnpj_cpf, rawExternalScope));
+  }, [alvaras, rawExternalScope]);
+
+  const portfolioProcessos = useMemo(() => {
+    if (rawExternalScope.mode !== 'CONTABILIDADE') return [];
+    return processos.filter((p) => docMatchesExternalScope(p.cpf_cnpj_limpo || p.cnpj_cpf, rawExternalScope));
+  }, [processos, rawExternalScope]);
+
+  function scopedPastasPlaceholder() {
+    return [] as PastaVisaItem[];
+  }
 
   const isFeirante =
     currentUser?.categoria_contribuinte === 'FEIRANTE' ||
@@ -271,15 +359,16 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
   useEffect(() => {
     setSelectedPasta(null);
     setSelectedProcesso(null);
+    setSelectedClientDoc(null);
     setOpenExtraTabs([]);
-    if (externalScope.mode === 'CONTABILIDADE') {
+    if (rawExternalScope.mode === 'CONTABILIDADE') {
       setActiveTab('contador');
-    } else if (externalScope.mode === 'CIDADAO' || externalScope.mode === 'CONTRIBUINTE') {
+    } else if (rawExternalScope.mode === 'CIDADAO' || rawExternalScope.mode === 'CONTRIBUINTE') {
       setActiveTab('municipe');
     } else {
       setActiveTab('painel');
     }
-  }, [currentUser?.id, externalScope.mode]);
+  }, [currentUser?.id, rawExternalScope.mode]);
 
   // Filtragem estrita de dados por perfil externo (Munícipe = próprio CPF; Contribuinte = próprio CNPJ/CPF; Contabilidade = carteira)
   const scopedPastas = useMemo(() => {
@@ -427,12 +516,20 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
   const handleOpenTab = (tabId: SinncWorkspaceTabId) => {
     if (allowedExternalTabs && !allowedExternalTabs.has(tabId)) return;
     setSelectedPasta(null);
+    if (tabId === 'configuracoes') {
+      setConfigInitialSubTab('usuarios');
+    }
     const isPinned = visiblePinnedTabs.some((t) => t.id === tabId);
     if (!isPinned && tabId !== 'painel') {
       const moduleId = tabId as Exclude<SinncNavId, 'painel'>;
       setOpenExtraTabs((prev) => (prev.includes(moduleId) ? prev : [...prev, moduleId]));
     }
     setActiveTab(tabId);
+  };
+
+  const handleOpenConfigAgendaColetiva = () => {
+    handleOpenTab('configuracoes');
+    setConfigInitialSubTab('agenda_coletiva');
   };
 
   const handleCloseExtraTab = (e: React.MouseEvent, tabId: Exclude<SinncNavId, 'painel'>) => {
@@ -636,11 +733,71 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
     };
   }, [topSearchQuery, scopedPastas, scopedProcessos]);
 
+  const hasAlmoxarifadoAccess = userHasAccessToAlmoxarifado(currentUser);
+  const almoxAlertsSummary = useMemo(() => {
+    if (!hasAlmoxarifadoAccess || externalScope.isExternal) {
+      return { totalAlertasUnicos: 0, criticosCount: 0 };
+    }
+    const scope = getUserAlmoxarifadoScope(currentUser);
+    const allItens = getLocalCcpuEstoqueItens();
+    const scopedItens = scope.hasFullControl
+      ? allItens
+      : allItens.filter(
+          (item) => normalizeSetorAlmoxarifado(item.setor) === normalizeSetorAlmoxarifado(scope.allowedSetor)
+        );
+    return getCcpuEstoqueAlertsSummary(scopedItens);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasAlmoxarifadoAccess, externalScope.isExternal, currentUser, metaVersion, activeTab]);
+
+  const agendaHojeSummary = useMemo(() => {
+    if (externalScope.isExternal) {
+      return {
+        todayIso: '',
+        tomorrowIso: '',
+        individualHojeCount: 0,
+        vistoriasHojeCount: 0,
+        coletivaHojeCount: 0,
+        aniversariosHojeNomes: [],
+        totalHoje: 0,
+        temCompromissoHoje: false,
+        individualAmanhaCount: 0,
+        vistoriasAmanhaCount: 0,
+        coletivaAmanhaCount: 0,
+        aniversariosAmanhaNomes: [],
+        totalAmanha: 0,
+        temCompromissoAmanha: false,
+      };
+    }
+    return getAgendaHojeSummary({
+      currentUser,
+      users: scopedUsers,
+      processos: scopedProcessos,
+      escala: scopedEscala,
+      agendaItens: loadCapaAgendaItens(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    externalScope.isExternal,
+    currentUser,
+    scopedUsers,
+    scopedProcessos,
+    scopedEscala,
+    metaVersion,
+    activeTab,
+  ]);
+
+  const hasAgendaHoje = !externalScope.isExternal && agendaHojeSummary.temCompromissoHoje;
+  const hasAgendaAmanha =
+    !externalScope.isExternal && !hasAgendaHoje && agendaHojeSummary.temCompromissoAmanha;
+
   const allNavItems: {
     id: SinncNavId;
     label: string;
     icon: React.ReactNode;
     count?: number;
+    countTone?: 'default' | 'warning' | 'orange' | 'critical';
+    restricted?: boolean;
+    title?: string;
   }[] = [
     { id: 'buscar', label: 'Buscar', icon: <Search className="w-4 h-4 stroke-[1.75]" /> },
     { id: 'painel', label: 'Painel', icon: <LayoutGrid className="w-4 h-4 stroke-[1.75]" /> },
@@ -653,8 +810,32 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
     {
       id: 'agenda',
       label: 'Agenda',
-      icon: <Calendar className="w-4 h-4 stroke-[1.75]" />,
-      count: metrics.inspecoesAgendadas,
+      icon: (
+        <Calendar
+          className={`w-4 h-4 ${
+            hasAgendaHoje
+              ? 'stroke-[2] text-[#DC2626]'
+              : hasAgendaAmanha
+              ? 'stroke-[2] text-[#EA580C]'
+              : 'stroke-[1.75]'
+          }`}
+        />
+      ),
+      count: hasAgendaHoje
+        ? agendaHojeSummary.totalHoje
+        : hasAgendaAmanha
+        ? agendaHojeSummary.totalAmanha
+        : metrics.inspecoesAgendadas,
+      countTone: hasAgendaHoje
+        ? 'critical'
+        : hasAgendaAmanha
+        ? 'orange'
+        : 'default',
+      title: hasAgendaHoje
+        ? `Agenda · ${agendaHojeSummary.totalHoje} compromisso(s)/evento(s) hoje`
+        : hasAgendaAmanha
+        ? `Agenda · ${agendaHojeSummary.totalAmanha} compromisso(s)/evento(s) para amanhã`
+        : 'Agenda',
     },
     {
       id: 'cadastros',
@@ -698,6 +879,14 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
       label: 'CCPU',
       icon: <Bug className="w-4 h-4 stroke-[1.75]" />,
       count: metrics.ccpuLocais.length,
+    },
+    {
+      id: 'ccpu_almoxarifado',
+      label: 'Almoxarifado',
+      icon: <Package className="w-4 h-4 stroke-[1.75]" />,
+      count: hasAlmoxarifadoAccess && almoxAlertsSummary.totalAlertasUnicos > 0 ? almoxAlertsSummary.totalAlertasUnicos : undefined,
+      countTone: almoxAlertsSummary.criticosCount > 0 ? 'critical' : almoxAlertsSummary.totalAlertasUnicos > 0 ? 'warning' : 'default',
+      restricted: !hasAlmoxarifadoAccess,
     },
     { id: 'relatorios', label: 'Relatórios', icon: <BarChart3 className="w-4 h-4 stroke-[1.75]" /> },
     { id: 'gestao', label: 'Diretoria', icon: <Briefcase className="w-4 h-4 stroke-[1.75]" /> },
@@ -847,7 +1036,11 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
             <button
               type="button"
               onClick={() => {
-                setWorkflowInitialPasta(externalScope.mode === 'CONTABILIDADE' ? null : scopedPastas[0] || null);
+                setWorkflowInitialPasta(
+                  externalScope.mode === 'CONTABILIDADE'
+                    ? (selectedClientDoc ? scopedPastas[0] || null : null)
+                    : scopedPastas[0] || null
+                );
                 setWorkflowInitialServicoId('alvara_inicial');
                 setWorkflowModal('nova_demanda');
               }}
@@ -864,7 +1057,9 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
               : externalScope.mode === 'CONTRIBUINTE'
               ? `Contribuinte · ${externalScope.primaryDoc ? formatDoc(externalScope.primaryDoc) : currentUser?.nome_completo || 'CNPJ'}`
               : externalScope.mode === 'CONTABILIDADE'
-              ? `Contabilidade · ${externalScope.allowedDocs.length} empresa(s)`
+              ? activeClientMeta
+                ? `Contabilidade · Foco: ${activeClientMeta.razaoSocial}`
+                : `Contabilidade · ${rawExternalScope.allowedDocs.length} empresa(s)`
               : currentUser?.cargo || 'Coordenação'}
           </span>
           <button
@@ -882,8 +1077,8 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
       {/* Corpo Principal */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Rail Lateral Minimalista */}
-        <aside className="w-[74px] bg-[#f8fafc] border-r border-slate-200 flex flex-col py-1.5 overflow-y-auto no-scrollbar shrink-0">
-          <nav className="flex flex-col gap-0.5 px-1">
+        <aside className="w-[74px] bg-[#f8fafc] border-r border-slate-200 flex flex-col overflow-hidden shrink-0">
+          <nav className="flex-1 overflow-y-auto no-scrollbar flex flex-col gap-0.5 px-1 py-1.5">
             {navItems.map((item) => {
               const isActive = !syncedSelectedPasta && activeTab === item.id;
               return (
@@ -896,12 +1091,30 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
                       ? 'bg-[#e6eef6] text-[#285277] font-semibold'
                       : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900 font-medium'
                   }`}
-                  title={item.label}
+                  title={item.restricted ? `${item.label} (Acesso restrito)` : item.title || item.label}
                 >
                   <div className="relative">
                     {item.icon}
+                    {item.restricted && (
+                      <span
+                        className="absolute -top-1.5 -right-2.5 w-3.5 h-3.5 rounded-full bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center"
+                        aria-label="Restrito"
+                      >
+                        <Lock className="w-2 h-2" />
+                      </span>
+                    )}
                     {typeof item.count === 'number' && item.count > 0 && (
-                      <span className="absolute -top-1.5 -right-3 px-1 min-w-[16px] h-[14px] rounded bg-slate-200/90 text-slate-700 text-[9px] font-semibold tabular-nums flex items-center justify-center leading-none">
+                      <span
+                        className={`absolute -top-1.5 -right-3 px-1 min-w-[16px] h-[14px] rounded text-[9px] font-semibold tabular-nums flex items-center justify-center leading-none ${
+                          item.countTone === 'critical'
+                            ? 'bg-[#DC2626] text-white'
+                            : item.countTone === 'orange'
+                            ? 'bg-[#EA580C] text-white'
+                            : item.countTone === 'warning'
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-slate-200/90 text-slate-700'
+                        }`}
+                      >
                         {item.count}
                       </span>
                     )}
@@ -913,6 +1126,26 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
               );
             })}
           </nav>
+
+          {!externalScope.isExternal && (
+            <div className="shrink-0 border-t border-slate-200 p-1 bg-[#f1f5f9]">
+              <button
+                type="button"
+                onClick={() => setPrefeituraModalOpen(true)}
+                className={`w-full py-2 px-1 rounded-md flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  prefeituraModalOpen
+                    ? 'bg-[#285277] text-white font-semibold'
+                    : 'text-[#285277] hover:bg-[#e6eef6] font-semibold'
+                }`}
+                title="Prefeitura · Central de Sistemas dos Servidores (Site, GeoVISA, 1Doc, Regin, DOM, Ahgora, BC Mail, e-Publica, Geo+, RH Web e Ramais)"
+              >
+                <Landmark className="w-4 h-4 stroke-[1.9]" />
+                <span className="text-[10px] leading-tight truncate max-w-full">
+                  Prefeitura
+                </span>
+              </button>
+            </div>
+          )}
         </aside>
 
         {/* Área Direita: Abas + Canvas + Rodapé */}
@@ -984,6 +1217,81 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
             )}
           </div>
 
+          {/* Barra Global de Contexto da Contabilidade (Visão Geral vs Empresa Selecionada) */}
+          {rawExternalScope.mode === 'CONTABILIDADE' && (
+            <div className="bg-white border-b border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                <span className="text-[11px] font-semibold text-[#285277] whitespace-nowrap">
+                  Contexto da Carteira:
+                </span>
+                <select
+                  value={selectedClientDoc || ''}
+                  onChange={(e) => {
+                    const nextDoc = e.target.value || null;
+                    setSelectedClientDoc(nextDoc);
+                    setSelectedPasta(null);
+                  }}
+                  className="rounded border border-slate-300 bg-[#f8fafc] px-2.5 py-1 text-xs font-medium text-slate-800 max-w-md w-full sm:w-auto"
+                >
+                  <option value="">
+                    Visão Geral — Todas as Empresas ({rawExternalScope.contabilidadeClientes?.length || 0})
+                  </option>
+                  {(rawExternalScope.contabilidadeClientes || []).map((c) => (
+                    <option key={c.docLimpo} value={c.docLimpo}>
+                      {c.docFormatado} — {c.razaoSocial} ({c.porte})
+                    </option>
+                  ))}
+                </select>
+
+                {activeClientMeta && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded bg-[#e6eef6] text-[#285277] font-semibold">
+                      Porte: {activeClientMeta.porte}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                      {activeClientMeta.risco}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-medium ${
+                        activeClientMeta.empresaTemAcessoProprio
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {activeClientMeta.empresaTemAcessoProprio
+                        ? 'Conta própria da empresa ativa'
+                        : 'Sem acesso próprio ainda'}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {activeClientMeta && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {scopedPastas[0] && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPasta(scopedPastas[0])}
+                      className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[#285277] text-[11px] font-medium cursor-pointer"
+                    >
+                      Dossiê 360°
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedClientDoc(null);
+                      setSelectedPasta(null);
+                    }}
+                    className="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium cursor-pointer"
+                  >
+                    Voltar à Visão Geral
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Canvas Principal */}
           <main className="flex-1 overflow-y-auto bg-[#eef1f5] px-4 sm:px-6 py-5">
             <div className="max-w-[1380px] mx-auto">
@@ -1027,7 +1335,11 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
                   onOpenTab={handleOpenTab}
                   onSelectProcesso={(proc) => setSelectedProcesso(proc)}
                   onOpenNovaDemanda={() => {
-                    setWorkflowInitialPasta(externalScope.mode === 'CONTABILIDADE' ? null : scopedPastas[0] || null);
+                    setWorkflowInitialPasta(
+                      externalScope.mode === 'CONTABILIDADE'
+                        ? (selectedClientDoc ? scopedPastas[0] || null : null)
+                        : scopedPastas[0] || null
+                    );
                     setWorkflowInitialServicoId('alvara_inicial');
                     setWorkflowModal('nova_demanda');
                   }}
@@ -1046,6 +1358,14 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
                   feiras={scopedFeiras}
                   escala={scopedEscala}
                   users={scopedUsers}
+                  portfolioPastas={portfolioPastas}
+                  portfolioAlvaras={portfolioAlvaras}
+                  portfolioProcessos={portfolioProcessos}
+                  selectedClientDoc={selectedClientDoc}
+                  onSelectClientDoc={(docLimpo) => {
+                    setSelectedClientDoc(docLimpo);
+                    setSelectedPasta(null);
+                  }}
                   onSelectProcesso={(proc) => setSelectedProcesso(proc)}
                   onSaveProcesso={onSaveProcesso}
                   onOpenDossiePasta={(pt) => setSelectedPasta(pt)}
@@ -1062,6 +1382,10 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
                   onOpenLaudoOficial={(am, sol) => setLaudoOficialModal({ amostra: am, solicitacao: sol })}
                   onSaveUser={onSaveUser}
                   onDeleteUser={onDeleteUser}
+                  onSaveEscalaItem={onSaveEscalaItem}
+                  onDeleteEscalaItem={onDeleteEscalaItem}
+                  onOpenConfigAgendaColetiva={handleOpenConfigAgendaColetiva}
+                  configInitialSubTab={configInitialSubTab}
                   onRefreshState={refreshUnifiedState}
                   onNavigateClassic={onNavigateClassic}
                   compactDensity={compactDensity}
@@ -1155,6 +1479,13 @@ export const SinncMinimalistPortalView: React.FC<SinncPortalDataProps> = ({
           solicitacao={laudoOficialModal.solicitacao}
         />
       )}
+
+      <SinncPrefeituraModal
+        isOpen={prefeituraModalOpen}
+        currentUser={currentUser}
+        onClose={() => setPrefeituraModalOpen(false)}
+        onNavigateClassic={onNavigateClassic}
+      />
     </div>
   );
 };

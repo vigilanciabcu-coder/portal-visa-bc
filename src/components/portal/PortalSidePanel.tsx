@@ -361,7 +361,7 @@ export const PortalSidePanel: React.FC<PortalSidePanelProps> = ({
                     {plantaoExibido.fiscal}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {plantaoExibido.periodo || 'Plantão Integral'} • {plantaoExibido.data.split('-').reverse().join('/')}
+                    {plantaoExibido.periodo || 'Plantão Integral'} • {(plantaoExibido.data || '').split('-').reverse().join('/')}
                   </div>
                 </div>
                 <div className="text-right">
@@ -461,7 +461,7 @@ export const PortalSidePanel: React.FC<PortalSidePanelProps> = ({
                   const messageRole = m.role || (m as any).cargo;
                   const isMine = Boolean(
                     (currentUser && ((m.perfil_id && m.perfil_id === currentUser.id) || ((m as any).usuario_id && (m as any).usuario_id === currentUser.id))) ||
-                    (currentUser && senderName && senderName.toLowerCase().includes(currentUser.nome_completo.split(' ')[0].toLowerCase()))
+                    (currentUser && senderName && senderName.toLowerCase().includes((currentUser.nome_completo || '').split(' ')[0].toLowerCase()))
                   );
                   const canDelete = Boolean(
                     onDeleteMessage && (currentUser?.cargo?.includes('MASTER') || isMine)

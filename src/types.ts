@@ -25,6 +25,29 @@ export type UserSetor =
   | 'VIGILÂNCIA AMBIENTAL'
   | 'VIGILÂNCIA SANITÁRIA E AMBIENTAL';
 
+export type AlmoxarifadoSetor =
+  | 'TODOS OS SETORES'
+  | 'CCPU'
+  | 'ALIMENTOS'
+  | 'SAÚDE'
+  | 'HABITE-SE'
+  | 'SANEAMENTO & AMBIENTAL'
+  | 'LABORATÓRIO'
+  | 'FEIRAS'
+  | 'ADMINISTRATIVO'
+  | string;
+
+export const ALMOXARIFADO_SETORES_PADRAO: string[] = [
+  'CCPU',
+  'ALIMENTOS',
+  'SAÚDE',
+  'HABITE-SE',
+  'SANEAMENTO & AMBIENTAL',
+  'LABORATÓRIO',
+  'FEIRAS',
+  'ADMINISTRATIVO',
+];
+
 export type UserNivelAcesso =
   | 'MASTER (TUDO)'
   | 'DIRETOR GERAL (TODOS OS SETORES)'
@@ -65,6 +88,7 @@ export interface UserProfile {
   data_nascimento: string;
   cargo: UserRole;
   setor?: UserSetor;
+  setor_almoxarifado?: AlmoxarifadoSetor;
   conselho_regional?: string;
   nivel_acesso?: UserNivelAcesso;
   matricula?: string;
@@ -78,6 +102,7 @@ export interface UserProfile {
   contabilidade_id?: string;
   contribuinte_id?: string;
   categoria_contribuinte?: 'EMPRESARIO' | 'FEIRANTE' | 'AUTONOMO';
+  nome_proprietario?: string;
   paginas_permitidas?: string[];
 }
 
@@ -183,7 +208,7 @@ export const MODULOS_SISTEMA: ModuloPermissao[] = [
   { id: 'cnae', nome: 'Consulta CNAE (VISA)', categoria: 'MODULO', descricao: 'Tabela de códigos CNAE e classificação de risco sanitário', icon: 'FileSpreadsheet' },
   { id: 'telefone', nome: 'Telefones & Ramais', categoria: 'MODULO', descricao: 'Guia telefônico e ramais internos da vigilância', icon: 'PhoneCall' },
   { id: 'ccpu', nome: 'CCPU - Controle de Pragas', categoria: 'MODULO', descricao: 'Ocorrências de pragas urbanas, bueiros, GPS e insumos aplicados', icon: 'ShieldCheck' },
-  { id: 'ccpu_estoque', nome: 'Controle de Estoque (CCPU)', categoria: 'MODULO', descricao: 'Gestão de entradas, saídas, saldo mínimo e histórico de iscas e larvicida', icon: 'Building2' },
+  { id: 'ccpu_estoque', nome: 'Almoxarifado (Controle de Estoque)', categoria: 'MODULO', descricao: 'Gestão de entradas, saídas, saldo mínimo, validade e setores no Almoxarifado', icon: 'Building2' },
   { id: 'cidadao', nome: 'Consulta Cidadão (Munícipe)', categoria: 'MODULO', descricao: 'Autoatendimento e consulta de regularidade sanitária', icon: 'Search' },
 
   // Ferramentas & Sistemas Externos Integrados
@@ -313,10 +338,89 @@ export function isUserDiretorOuAdministrativo(user: UserProfile | null | undefin
   if (!user) return false;
   if (resolveEffectiveTipoUsuario(user) !== 'SERVIDOR') return false;
   if (isUserMaster(user) || isUserDiretor(user) || isUserAdministrativo(user)) return true;
-  if (Array.isArray(user.paginas_permitidas) && user.paginas_permitidas.includes('ccpu_estoque')) {
+  if (
+    Array.isArray(user.paginas_permitidas) &&
+    (user.paginas_permitidas.includes('ccpu_estoque') ||
+      user.paginas_permitidas.includes('ccpu_almoxarifado'))
+  ) {
     return true;
   }
   return false;
+}
+
+export function userHasAccessToAlmoxarifado(user: UserProfile | null | undefined): boolean {
+  if (!user) return false;
+  if (resolveEffectiveTipoUsuario(user) !== 'SERVIDOR') return false;
+  if (isUserDiretorOuAdministrativo(user)) return true;
+  if (user.setor_almoxarifado && String(user.setor_almoxarifado).trim() !== '') {
+    if (Array.isArray(user.paginas_permitidas) && user.paginas_permitidas.length > 0) {
+      return (
+        user.paginas_permitidas.includes('ccpu_estoque') ||
+        user.paginas_permitidas.includes('ccpu_almoxarifado')
+      );
+    }
+    return true;
+  }
+  return false;
+}
+
+export interface AlmoxarifadoAccessScope {
+  hasFullControl: boolean;
+  allowedSetor: string | null;
+}
+
+export function getUserAlmoxarifadoScope(user: UserProfile | null | undefined): AlmoxarifadoAccessScope {
+  if (!user) return { hasFullControl: false, allowedSetor: 'CCPU' };
+  if (isUserMaster(user)) return { hasFullControl: true, allowedSetor: null };
+
+  const explicit = (user.setor_almoxarifado || '').trim().toUpperCase();
+  if (explicit) {
+    if (explicit === 'TODOS' || explicit === 'TODOS OS SETORES' || explicit === 'GERAL') {
+      return { hasFullControl: true, allowedSetor: null };
+    }
+    return { hasFullControl: false, allowedSetor: explicit };
+  }
+
+  const cargo = (user.cargo || '').toUpperCase();
+  const nivel = (user.nivel_acesso || '').toUpperCase();
+
+  if (
+    nivel.includes('GERAL') ||
+    cargo.includes('GERAL') ||
+    nivel === 'DIRETOR GERAL (TODOS OS SETORES)'
+  ) {
+    return { hasFullControl: true, allowedSetor: null };
+  }
+  if (isUserAdministrativo(user)) {
+    return { hasFullControl: true, allowedSetor: null };
+  }
+  if (cargo.includes('CCPU') || cargo.includes('ENDEM')) {
+    return { hasFullControl: false, allowedSetor: 'CCPU' };
+  }
+  if (nivel.includes('LABORAT') || cargo.includes('FARMAC') || cargo.includes('BIOQU')) {
+    return { hasFullControl: false, allowedSetor: 'LABORATÓRIO' };
+  }
+  if (nivel.includes('ALIMENT') || cargo.includes('ALIMENT')) {
+    return { hasFullControl: false, allowedSetor: 'ALIMENTOS' };
+  }
+  if (nivel.includes('SAÚDE') || nivel.includes('SAUDE') || cargo.includes('SAÚDE') || cargo.includes('SAUDE')) {
+    return { hasFullControl: false, allowedSetor: 'SAÚDE' };
+  }
+  if (nivel.includes('HABITE') || cargo.includes('HABITE')) {
+    return { hasFullControl: false, allowedSetor: 'HABITE-SE' };
+  }
+  if (nivel.includes('SANEAMENTO') || nivel.includes('AMBIENT') || cargo.includes('AMBIENT')) {
+    return { hasFullControl: false, allowedSetor: 'SANEAMENTO & AMBIENTAL' };
+  }
+  if (nivel.includes('FEIRA') || cargo.includes('FEIRA')) {
+    return { hasFullControl: false, allowedSetor: 'FEIRAS' };
+  }
+
+  if (isUserDiretor(user)) {
+    return { hasFullControl: true, allowedSetor: null };
+  }
+
+  return { hasFullControl: false, allowedSetor: 'CCPU' };
 }
 
 export function isUserFiscal(user: UserProfile | null | undefined): boolean {
@@ -528,8 +632,8 @@ export function userHasAccessToPage(user: UserProfile | null | undefined, pageOr
     if (pageOrButtonId === 'ccpu_btn' || pageOrButtonId === 'ccpu') {
       return user.paginas_permitidas.includes('ccpu') || user.paginas_permitidas.includes('ccpu_btn') || isUserDiretorOuAdministrativo(user);
     }
-    if (pageOrButtonId === 'ccpu_estoque') {
-      return isUserDiretorOuAdministrativo(user);
+    if (pageOrButtonId === 'ccpu_estoque' || pageOrButtonId === 'ccpu_almoxarifado') {
+      return userHasAccessToAlmoxarifado(user);
     }
     return false;
   }
@@ -541,8 +645,8 @@ export function userHasAccessToPage(user: UserProfile | null | undefined, pageOr
   if (pageOrButtonId === 'demandas_diretor') {
     return isUserDiretor(user) || isUserMaster(user);
   }
-  if (pageOrButtonId === 'ccpu_estoque') {
-    return isUserDiretorOuAdministrativo(user);
+  if (pageOrButtonId === 'ccpu_estoque' || pageOrButtonId === 'ccpu_almoxarifado') {
+    return userHasAccessToAlmoxarifado(user);
   }
   if (pageOrButtonId === 'laboratorio' || pageOrButtonId === 'tlab') {
     return (user.nivel_acesso === 'VISA (LABORATÓRIO)' || (user.setor || '').toUpperCase().includes('LAB'));
@@ -807,6 +911,8 @@ export interface ProcessoItem {
   numero_pasta?: string;
   cpf_cnpj_limpo?: string;
   cep?: string;
+  municipio?: string;
+  estado?: string;
   numero_complemento?: string;
   situacao_cadastral?: string;
   situacao_fiscal?: string;
@@ -1039,6 +1145,8 @@ export interface ResponsavelTecnicoItem {
   cpf_profissional: string;
 }
 
+export type PorteEmpresa = 'MEI' | 'ME' | 'EPP' | 'DEMAIS';
+
 // ================= CONTRIBUINTE (EMPRESÁRIO / FEIRANTE / AUTÔNOMO) =================
 export interface ContribuinteProfile {
   id: string;
@@ -1047,6 +1155,7 @@ export interface ContribuinteProfile {
   cnpj_cpf: string;
   razao_social: string;
   nome_fantasia?: string;
+  porte?: PorteEmpresa;
   responsavel?: string;
   nome_proprietario?: string;
   email_proprietario?: string;
@@ -1056,6 +1165,10 @@ export interface ContribuinteProfile {
   ramo_atividade?: string;
   bairro?: string;
   endereco?: string;
+  complemento?: string;
+  cep?: string;
+  municipio?: string;
+  estado?: string;
   senha?: string;
   data_cadastro?: string;
   // Campos de background do CNPJ (ocultos da visualização do formulário)
@@ -1094,6 +1207,9 @@ export interface DocumentoContabilidade {
   tipo_documento: string; // Ex: PGRSS, Laudo Dedetização, Manual de Boas Práticas, Contrato Social
   nome_arquivo: string;
   data_envio: string;
+  validade?: string; // YYYY-MM-DD opcional para controle de vencimento
+  enviado_por?: string; // Identificação de quem enviou (Empresa ou Escritório Contábil)
+  origem_perfil?: 'CONTABILIDADE' | 'CONTRIBUINTE' | 'SERVIDOR';
   status: 'ANALISE' | 'APROVADO' | 'REJEITADO';
   observacao?: string;
 }
@@ -1186,8 +1302,30 @@ export type TipoLocalCcpu =
 
 export type StatusEspecimeCcpu = 'VIVO' | 'MORTO' | 'AMBOS' | 'APENAS_VESTIGIOS' | 'NAO_ENCONTRADO';
 
+export type CcpuEstoqueUnidade = 'unidade' | 'litro' | 'par' | 'caixa' | 'kg' | 'pacote';
+
+export type CcpuEstoqueCategoria =
+  | 'ISCA_RATICIDA'
+  | 'INSUMO_QUIMICO'
+  | 'LARVICIDA'
+  | 'EPI'
+  | 'EQUIPAMENTO_CAMPO'
+  | 'OUTROS';
+
+export type CcpuInsumoDefaultId =
+  | 'PARAFINADO'
+  | 'COLANTE'
+  | 'EXTRUSADO'
+  | 'ISCA_FRESCA'
+  | 'GRANULADO'
+  | 'GEL'
+  | 'PO'
+  | 'LARVICIDA';
+
+export type CcpuInsumoId = CcpuInsumoDefaultId | (string & {});
+
 export interface CcpuInsumoUtilizado {
-  id: 'PARAFINADO' | 'COLANTE' | 'EXTRUSADO' | 'ISCA_FRESCA' | 'GRANULADO' | 'GEL' | 'PO' | 'LARVICIDA';
+  id: CcpuInsumoId;
   nome: string;
   quantidade: number;
   unidade: 'unidade' | 'litro';
@@ -1224,20 +1362,25 @@ export interface CcpuOcorrenciaItem {
   observacoes: string;
   medidasAdotadas: string;
   fotos?: string[];
+  estoqueBaixado?: boolean;
+  dataFinalizacao?: string;
+  finalizadoPor?: string;
   createdAt: string;
 }
-
-export type CcpuInsumoId = CcpuInsumoUtilizado['id'];
 
 export interface CcpuEstoqueItem {
   id: CcpuInsumoId;
   nome: string;
-  categoria: 'ISCA_RATICIDA' | 'INSUMO_QUIMICO' | 'LARVICIDA';
+  categoria: CcpuEstoqueCategoria;
+  setor?: string;
   unidade: 'unidade' | 'litro';
+  unidade_medida?: CcpuEstoqueUnidade;
   quantidade_atual: number;
   estoque_minimo: number;
   lote_atual?: string;
   validade_lote?: string;
+  codigo_ca?: string; // CA do EPI ou código interno de almoxarifado
+  is_custom?: boolean;
   observacoes?: string;
   atualizado_em: string;
   atualizado_por?: string;
@@ -1247,17 +1390,58 @@ export interface CcpuEstoqueMovimentacao {
   id: string;
   item_id: CcpuInsumoId;
   item_nome: string;
+  setor?: string;
   tipo: 'ENTRADA' | 'SAIDA' | 'AJUSTE';
   quantidade: number;
   saldo_anterior: number;
   saldo_posterior: number;
   unidade: 'unidade' | 'litro';
+  unidade_medida?: CcpuEstoqueUnidade;
   motivo: string;
   protocolo_ocorrencia?: string;
   ocorrencia_id?: string;
   lote?: string;
   responsavel: string;
   data_hora: string;
+}
+
+export type CcpuAnimalCondicao = 'VIVO' | 'MORTO' | 'FERIDO' | 'EM_OBSERVACAO';
+
+export type CcpuAnimalDestinacao =
+  | 'EM_OBSERVACAO'
+  | 'CANIL_ABRIGO'
+  | 'CETAS_AMBIENTAL'
+  | 'LACEN_EXAME'
+  | 'DEVOLVIDO_TUTOR'
+  | 'SOLTURA_SEGURA'
+  | 'DESCARTE_SANITARIO';
+
+export type CcpuAnimalStatus =
+  | 'RECOLHIDO_EM_GUARDA'
+  | 'ENCAMINHADO'
+  | 'DEVOLVIDO'
+  | 'OBITO_DESCARTADO';
+
+export interface CcpuAnimalRecolhidoItem {
+  id: string;
+  protocolo: string;
+  ocorrencia_id?: string;
+  ocorrencia_protocolo?: string;
+  dataHora: string;
+  tipoAnimal: TipoPragaCcpu;
+  especieDescricao: string;
+  quantidade: number;
+  condicao: CcpuAnimalCondicao;
+  identificacao?: string; // Microchip, anilha, caixa, lacre
+  bairro: string;
+  endereco: string;
+  localRecolhimento?: string;
+  destinacao: CcpuAnimalDestinacao;
+  localDestino?: string;
+  responsavel: string;
+  status: CcpuAnimalStatus;
+  observacoes?: string;
+  createdAt: string;
 }
 
 // ==========================================

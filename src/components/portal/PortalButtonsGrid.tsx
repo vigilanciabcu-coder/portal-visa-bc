@@ -10,6 +10,8 @@ interface PortalButtonsGridProps {
   onNavigate: (view: any) => void;
   onOpenExternal: (url: string) => void;
   todayDay?: number;
+  agendaStatus?: 'today' | 'tomorrow' | 'none';
+  agendaCount?: number;
 }
 
 export const PortalButtonsGrid: React.FC<PortalButtonsGridProps> = ({
@@ -17,7 +19,9 @@ export const PortalButtonsGrid: React.FC<PortalButtonsGridProps> = ({
   currentUser,
   onNavigate,
   onOpenExternal,
-  todayDay
+  todayDay,
+  agendaStatus = 'none',
+  agendaCount = 0,
 }) => {
   const [categoriaAtiva, setCategoriaAtiva] = useState<PortalCategoria>('TODOS');
   const userType = resolveEffectiveTipoUsuario(currentUser);
@@ -108,6 +112,8 @@ export const PortalButtonsGrid: React.FC<PortalButtonsGridProps> = ({
             button={b}
             onClick={() => handleCardClick(b)}
             todayDay={todayDay}
+            agendaStatus={agendaStatus}
+            agendaCount={agendaCount}
           />
         ))}
       </div>

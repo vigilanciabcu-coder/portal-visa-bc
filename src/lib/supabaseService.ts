@@ -16,6 +16,62 @@ export function checkSupabaseStatus() {
 // ==========================================
 
 export const CONFIG_PERMISSOES_ID = 'SISTEMA_PERMISSOES_OPERADORES';
+export const CONFIG_SETORES_ALMOX_ID = 'SISTEMA_SETORES_ALMOX_OPERADORES';
+const LS_SETORES_ALMOX_KEY = 'visa_operadores_setor_almoxarifado';
+
+export function getLocalSetoresAlmoxOperadores(): Record<string, string> {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_SETORES_ALMOX_KEY) : null;
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return {};
+}
+
+export function saveLocalSetoresAlmoxOperadores(map: Record<string, string>): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LS_SETORES_ALMOX_KEY, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+export async function fetchSetoresAlmoxOperadoresFromSupabase(): Promise<Record<string, string> | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase
+      .from('modelos_alvara_docs')
+      .select('template_texto')
+      .eq('id', CONFIG_SETORES_ALMOX_ID)
+      .maybeSingle();
+
+    if (error || !data || !data.template_texto) return null;
+    const parsed = JSON.parse(data.template_texto);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch (err) {
+    console.warn('Erro ao carregar setores de almoxarifado dos operadores:', err);
+  }
+  return null;
+}
+
+export async function saveSetoresAlmoxOperadoresToSupabase(map: Record<string, string>): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  try {
+    const { error } = await supabase
+      .from('modelos_alvara_docs')
+      .upsert({
+        id: CONFIG_SETORES_ALMOX_ID,
+        nome: 'Configurações de Setor (Almoxarifado) dos Operadores VISA',
+        autor: 'MASTER',
+        docs_url: 'https://visa.bc.sc.gov.br/setores-almoxarifado',
+        template_texto: JSON.stringify(map),
+        is_ativo: false,
+        atualizado_em: new Date().toISOString()
+      }, { onConflict: 'id' });
+    return !error;
+  } catch {
+    return false;
+  }
+}
 
 export function getLocalPermissoesOperadores(): Record<string, string[]> {
   try {
@@ -90,18 +146,25 @@ export async function fetchOperadoresFromSupabase(): Promise<UserProfile[] | nul
       return null;
     }
     if (data && data.length > 0) {
-      // Carrega mapa de permissões customizadas de operadores
+      // Carrega mapa de permissões e setores de almoxarifado customizados de operadores
       let remotePerms: Record<string, string[]> | null = null;
+      let remoteSetoresAlmox: Record<string, string> | null = null;
       try {
-        remotePerms = await fetchPermissoesOperadoresFromSupabase();
+        [remotePerms, remoteSetoresAlmox] = await Promise.all([
+          fetchPermissoesOperadoresFromSupabase(),
+          fetchSetoresAlmoxOperadoresFromSupabase()
+        ]);
       } catch (e) {
-        console.warn('Falha ao carregar permissoes remotas:', e);
+        console.warn('Falha ao carregar configuracoes remotas de operadores:', e);
       }
       const localPerms = getLocalPermissoesOperadores();
       const mergedPerms: Record<string, string[]> = { ...localPerms, ...(remotePerms || {}) };
+      const localSetoresAlmox = getLocalSetoresAlmoxOperadores();
+      const mergedSetoresAlmox: Record<string, string> = { ...localSetoresAlmox, ...(remoteSetoresAlmox || {}) };
 
       // Mantém local sincronizado
       saveLocalPermissoesOperadores(mergedPerms);
+      saveLocalSetoresAlmoxOperadores(mergedSetoresAlmox);
 
       return data.map((item) => {
         const cleanEmail = (item.email || '').trim().toLowerCase();
@@ -109,6 +172,11 @@ export async function fetchOperadoresFromSupabase(): Promise<UserProfile[] | nul
           mergedPerms[item.id] ||
           (cleanEmail ? mergedPerms[cleanEmail] : undefined) ||
           (Array.isArray(item.paginas_permitidas) ? item.paginas_permitidas : undefined);
+        const setorAlmox =
+          item.setor_almoxarifado ||
+          mergedSetoresAlmox[item.id] ||
+          (cleanEmail ? mergedSetoresAlmox[cleanEmail] : undefined) ||
+          undefined;
 
         return {
           id: item.id,
@@ -117,6 +185,7 @@ export async function fetchOperadoresFromSupabase(): Promise<UserProfile[] | nul
           data_nascimento: item.data_nascimento || '',
           cargo: item.cargo || 'FISCAL DE VIGILÂNCIA SANITÁRIA',
           setor: item.setor || 'VIGILÂNCIA SANITÁRIA',
+          setor_almoxarifado: setorAlmox,
           conselho_regional: item.conselho_regional || '',
           nivel_acesso: item.nivel_acesso || (item.cargo === 'MASTER' || item.cargo === 'MASTER ADM' ? 'MASTER (TUDO)' : 'VISA (FISCAL)'),
           matricula: item.matricula || '',
@@ -195,13 +264,25 @@ export async function saveOperadorToSupabase(user: UserProfile): Promise<boolean
         );
       }
 
-      // 1ª Tentativa: Update completo com cargo original
+      if (user.setor_almoxarifado !== undefined) {
+        const localSetores = getLocalSetoresAlmoxOperadores();
+        if (user.setor_almoxarifado) {
+          if (user.id) localSetores[user.id] = user.setor_almoxarifado;
+          if (cleanEmail) localSetores[cleanEmail] = user.setor_almoxarifado;
+          if (targetId) localSetores[targetId] = user.setor_almoxarifado;
+        }
+        saveLocalSetoresAlmoxOperadores(localSetores);
+        saveSetoresAlmoxOperadoresToSupabase(localSetores).catch(() => {});
+      }
+
+      // 1ª Tentativa: Update completo com cargo original e setor_almoxarifado
       const payload1: any = {
         email: cleanEmail,
         nome_completo: (user.nome_completo || '').trim().toUpperCase(),
-        data_nascimento: user.data_nascimento || '1990-01-01',
+        data_nascimento: safeDateForPg(user.data_nascimento),
         cargo: user.cargo,
         setor: user.setor || 'VIGILÂNCIA SANITÁRIA',
+        setor_almoxarifado: user.setor_almoxarifado || null,
         conselho_regional: (user.conselho_regional || '').trim().toUpperCase(),
         nivel_acesso: user.nivel_acesso || (user.cargo === 'MASTER' || user.cargo === 'MASTER ADM' ? 'MASTER (TUDO)' : 'VISA (FISCAL)'),
         matricula: (user.matricula || '').trim(),
@@ -216,10 +297,18 @@ export async function saveOperadorToSupabase(user: UserProfile): Promise<boolean
 
       if (!err1) return true;
 
+      // 1B: Se a coluna setor_almoxarifado ainda não existir na tabela operadores, tenta sem ela
+      if ((err1.message || '').toLowerCase().includes('setor_almoxarifado')) {
+        const { setor_almoxarifado: _ignored, ...payloadWithoutAlmox } = payload1;
+        const { error: err1b } = await supabase.from('operadores').update(payloadWithoutAlmox).eq('id', targetId);
+        if (!err1b) return true;
+      }
+
       // 2ª Tentativa: Se der erro (ex: enum de cargo ou novas colunas), tenta com cargo normalizado para o enum
       console.warn('Update completo inicial falhou no Supabase, tentando com cargo normalizado:', err1.message);
+      const { setor_almoxarifado: _ignored2, ...payload1Base } = payload1;
       const payload2: any = {
-        ...payload1,
+        ...payload1Base,
         cargo: normCargo
       };
 
@@ -235,7 +324,7 @@ export async function saveOperadorToSupabase(user: UserProfile): Promise<boolean
       const payload3: any = {
         email: cleanEmail,
         nome_completo: (user.nome_completo || '').trim().toUpperCase(),
-        data_nascimento: user.data_nascimento || '1990-01-01',
+        data_nascimento: safeDateForPg(user.data_nascimento),
         cargo: normCargo,
         matricula: (user.matricula || '').trim(),
         senha: (user.senha || '123456').trim()
@@ -275,14 +364,26 @@ export async function saveOperadorToSupabase(user: UserProfile): Promise<boolean
         );
       }
 
+      if (user.setor_almoxarifado !== undefined) {
+        const localSetores = getLocalSetoresAlmoxOperadores();
+        if (user.setor_almoxarifado) {
+          if (newId) localSetores[newId] = user.setor_almoxarifado;
+          if (user.id) localSetores[user.id] = user.setor_almoxarifado;
+          if (cleanEmail) localSetores[cleanEmail] = user.setor_almoxarifado;
+        }
+        saveLocalSetoresAlmoxOperadores(localSetores);
+        saveSetoresAlmoxOperadoresToSupabase(localSetores).catch(() => {});
+      }
+
       // 1ª Tentativa: Insert completo com cargo original
       const insertPayload1: any = {
         id: newId,
         email: cleanEmail,
         nome_completo: (user.nome_completo || '').trim().toUpperCase(),
-        data_nascimento: user.data_nascimento || '1990-01-01',
+        data_nascimento: safeDateForPg(user.data_nascimento),
         cargo: user.cargo,
         setor: user.setor || 'VIGILÂNCIA SANITÁRIA',
+        setor_almoxarifado: user.setor_almoxarifado || null,
         conselho_regional: (user.conselho_regional || '').trim().toUpperCase(),
         nivel_acesso: user.nivel_acesso || (user.cargo === 'MASTER' || user.cargo === 'MASTER ADM' ? 'MASTER (TUDO)' : 'VISA (FISCAL)'),
         matricula: (user.matricula || '').trim(),
@@ -296,10 +397,17 @@ export async function saveOperadorToSupabase(user: UserProfile): Promise<boolean
 
       if (!insErr1) return true;
 
+      if ((insErr1.message || '').toLowerCase().includes('setor_almoxarifado')) {
+        const { setor_almoxarifado: _ignored, ...insertWithoutAlmox } = insertPayload1;
+        const { error: insErr1b } = await supabase.from('operadores').insert(insertWithoutAlmox);
+        if (!insErr1b) return true;
+      }
+
       // 2ª Tentativa: Insert com cargo normalizado
       console.warn('Insert completo falhou, tentando com cargo normalizado:', insErr1.message);
+      const { setor_almoxarifado: _ignored2, ...insertPayloadBase } = insertPayload1;
       const insertPayload2: any = {
-        ...insertPayload1,
+        ...insertPayloadBase,
         cargo: normCargo
       };
 
@@ -315,7 +423,7 @@ export async function saveOperadorToSupabase(user: UserProfile): Promise<boolean
         id: newId,
         email: cleanEmail,
         nome_completo: (user.nome_completo || '').trim().toUpperCase(),
-        data_nascimento: user.data_nascimento || '1990-01-01',
+        data_nascimento: safeDateForPg(user.data_nascimento),
         cargo: normCargo,
         matricula: (user.matricula || '').trim(),
         senha: (user.senha || '123456').trim()
@@ -501,25 +609,36 @@ export async function saveFiscalizacaoToSupabase(item: FiscalizacaoItem): Promis
 export async function fetchEscalasFromSupabase(): Promise<EscalaItem[] | null> {
   if (!isSupabaseConfigured || !supabase) return null;
   try {
-    const { data, error } = await supabase
+    let res = await supabase
       .from('escala')
       .select('*')
       .order('data', { ascending: true });
 
-    if (error) {
-      console.warn('Supabase [escala] retorno:', error.message);
+    if (res.error && (res.error.code === '42P01' || res.error.code === 'PGRST205')) {
+      res = await supabase
+        .from('escala_plantao')
+        .select('*')
+        .order('data', { ascending: true });
+    }
+
+    if (res.error) {
+      console.warn('Supabase [escala] retorno:', res.error.message);
       return null;
     }
 
-    if (data && data.length > 0) {
-      return data.map((item: any) => ({
+    if (res.data && res.data.length > 0) {
+      return res.data.map((item: any) => ({
         id: String(item.id),
         data: item.data || '',
         tipo: (item.tipo || 'PLANTAO') as any,
-        servidores: item.servidores || item.texto_escala || '',
-        descricao: item.descricao || item.texto_escala || ''
+        servidores: Array.isArray(item.servidores)
+          ? item.servidores.join(' / ')
+          : item.servidores || item.texto_escala || '',
+        descricao: item.descricao || item.texto_escala || '',
+        periodo: item.periodo || undefined,
       }));
     }
+    return [];
   } catch (err) {
     console.warn('Erro ao carregar escalas do Supabase:', err);
   }
@@ -530,61 +649,84 @@ export async function saveEscalaToSupabase(item: EscalaItem): Promise<EscalaItem
   if (!isSupabaseConfigured || !supabase) return null;
   try {
     const numericId = Number(item.id);
-    const isNum = !isNaN(numericId) && numericId > 0;
+    const isNum = !isNaN(numericId) && numericId > 0 && /^\d+$/.test(String(item.id));
+    const resolvedId: string | number = isNum
+      ? numericId
+      : (item.id && item.id.trim()) || `esc-${Date.now()}`;
 
-    const payload: any = {
+    const mapRow = (row: any): EscalaItem => ({
+      id: String(row.id),
+      data: row.data || item.data,
+      tipo: (row.tipo || item.tipo) as any,
+      servidores: Array.isArray(row.servidores)
+        ? row.servidores.join(' / ')
+        : row.servidores || item.servidores,
+      descricao: row.descricao || row.texto_escala || item.descricao || '',
+      periodo: row.periodo || item.periodo,
+    });
+
+    // 1. Esquema completo (supabase_schema.sql + supabase_agenda.sql)
+    const fullPayload: any = {
+      id: resolvedId,
       data: item.data,
       tipo: item.tipo,
       servidores: item.servidores,
-      texto_escala: item.descricao || ''
+      descricao: item.descricao || '',
+      texto_escala: item.descricao || '',
+      periodo: item.periodo || null,
     };
 
+    let res = await supabase.from('escala').upsert(fullPayload, { onConflict: 'id' }).select();
+    if (!res.error && res.data && res.data[0]) return mapRow(res.data[0]);
+
+    // 2. Fallback para tabela escala sem colunas texto_escala / periodo
+    const schemaSqlPayload: any = {
+      id: resolvedId,
+      data: item.data,
+      tipo: item.tipo,
+      servidores: item.servidores,
+      descricao: item.descricao || '',
+    };
+    res = await supabase.from('escala').upsert(schemaSqlPayload, { onConflict: 'id' }).select();
+    if (!res.error && res.data && res.data[0]) return mapRow(res.data[0]);
+
+    // 3. Fallback para esquema legado (texto_escala sem descricao, ou id bigint auto-increment)
+    const legacyNoIdPayload: any = {
+      data: item.data,
+      tipo: item.tipo,
+      servidores: item.servidores,
+      texto_escala: item.descricao || '',
+    };
     if (isNum) {
-      payload.id = numericId;
-      const { data, error } = await supabase.from('escala').upsert(payload, { onConflict: 'id' }).select();
-      if (error) {
-        console.warn('Upsert de escala com ID falhou no Supabase:', error.message);
-        delete payload.id;
-        const { data: insData, error: insErr } = await supabase.from('escala').insert(payload).select();
-        if (insErr) {
-          console.error('Erro ao salvar escala no Supabase:', insErr.message);
-          return null;
-        }
-        if (insData && insData[0]) {
-          return {
-            id: String(insData[0].id),
-            data: insData[0].data || item.data,
-            tipo: insData[0].tipo || item.tipo,
-            servidores: insData[0].servidores || item.servidores,
-            descricao: insData[0].texto_escala || item.descricao || ''
-          };
-        }
-      } else if (data && data[0]) {
-        return {
-          id: String(data[0].id),
-          data: data[0].data || item.data,
-          tipo: data[0].tipo || item.tipo,
-          servidores: data[0].servidores || item.servidores,
-          descricao: data[0].texto_escala || item.descricao || ''
-        };
-      }
-    } else {
-      const { data, error } = await supabase.from('escala').insert(payload).select();
-      if (error) {
-        console.error('Erro ao inserir escala no Supabase:', error.message);
-        return null;
-      }
-      if (data && data[0]) {
-        return {
-          id: String(data[0].id),
-          data: data[0].data || item.data,
-          tipo: data[0].tipo || item.tipo,
-          servidores: data[0].servidores || item.servidores,
-          descricao: data[0].texto_escala || item.descricao || ''
-        };
+      const resLegacyId = await supabase
+        .from('escala')
+        .upsert({ id: numericId, ...legacyNoIdPayload }, { onConflict: 'id' })
+        .select();
+      if (!resLegacyId.error && resLegacyId.data && resLegacyId.data[0]) {
+        return mapRow(resLegacyId.data[0]);
       }
     }
-    return item;
+
+    const resLegacyInsert = await supabase.from('escala').insert(legacyNoIdPayload).select();
+    if (!resLegacyInsert.error && resLegacyInsert.data && resLegacyInsert.data[0]) {
+      return mapRow(resLegacyInsert.data[0]);
+    }
+
+    const resDescInsert = await supabase
+      .from('escala')
+      .insert({
+        data: item.data,
+        tipo: item.tipo,
+        servidores: item.servidores,
+        descricao: item.descricao || '',
+      })
+      .select();
+    if (!resDescInsert.error && resDescInsert.data && resDescInsert.data[0]) {
+      return mapRow(resDescInsert.data[0]);
+    }
+
+    console.warn('Erro ao salvar escala no Supabase:', res.error?.message || resLegacyInsert.error?.message);
+    return null;
   } catch (err) {
     console.error('Exceção ao salvar escala no Supabase:', err);
     return null;
@@ -594,22 +736,14 @@ export async function saveEscalaToSupabase(item: EscalaItem): Promise<EscalaItem
 export async function deleteEscalaFromSupabase(itemId: string): Promise<boolean> {
   if (!isSupabaseConfigured || !supabase) return false;
   try {
-    const numId = Number(itemId);
-    if (!isNaN(numId)) {
-      const { error } = await supabase.from('escala').delete().eq('id', numId);
-      if (error) {
-        console.error('Erro ao deletar escala no Supabase por id numérico:', error.message);
-        return false;
-      }
-      return true;
-    } else {
-      const { error } = await supabase.from('escala').delete().eq('id', itemId);
-      if (error) {
-        console.error('Erro ao deletar escala no Supabase:', error.message);
-        return false;
-      }
-      return true;
+    const isNum = /^\d+$/.test(String(itemId));
+    const targetId = isNum ? Number(itemId) : itemId;
+    const { error } = await supabase.from('escala').delete().eq('id', targetId);
+    if (error) {
+      console.error('Erro ao deletar escala no Supabase:', error.message);
+      return false;
     }
+    return true;
   } catch (err) {
     console.error('Exceção ao deletar escala no Supabase:', err);
     return false;
@@ -630,7 +764,10 @@ export async function fetchChatFromSupabase(): Promise<ChatMessage[] | null> {
       .limit(100);
 
     if (error) {
-      console.warn('Supabase [portal_chat] retorno:', error.message);
+      const errMsg = String(error.message || '').toLowerCase();
+      if (!errMsg.includes('failed to fetch') && !errMsg.includes('load failed') && !errMsg.includes('abort')) {
+        console.warn('Supabase [portal_chat] retorno:', error.message);
+      }
       return null;
     }
 
@@ -656,8 +793,11 @@ export async function fetchChatFromSupabase(): Promise<ChatMessage[] | null> {
         };
       });
     }
-  } catch (err) {
-    console.warn('Erro ao carregar chat do Supabase:', err);
+  } catch (err: any) {
+    const errMsg = String(err?.message || err || '').toLowerCase();
+    if (!errMsg.includes('failed to fetch') && !errMsg.includes('load failed') && !errMsg.includes('abort')) {
+      console.warn('Erro ao carregar chat do Supabase:', err);
+    }
   }
   return null;
 }
@@ -2024,35 +2164,47 @@ export async function saveContribuinteToSupabase(item: any): Promise<boolean> {
   if (!isSupabaseConfigured || !supabase) return false;
   try {
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const cleanDoc = (item.cnpj_cpf || '').trim();
+    const rawDoc = String(item.cnpj_cpf || '').trim();
+    const digits = rawDoc.replace(/\D/g, '');
+    const formattedDoc =
+      digits.length === 14
+        ? digits.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5')
+        : digits.length === 11
+          ? digits.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4')
+          : rawDoc;
+    const docCandidates = Array.from(new Set([rawDoc, formattedDoc, digits].filter(Boolean)));
 
-    // Verifica se já existe pelo CNPJ/CPF
+    // Verifica se já existe pelo CNPJ/CPF (com ou sem máscara)
     let existingId: string | null = null;
-    if (cleanDoc) {
-      const { data: byDoc } = await supabase
+    let existingDocValue: string | null = null;
+    if (docCandidates.length > 0) {
+      const { data: byDocList } = await supabase
         .from('contribuintes')
-        .select('id')
-        .eq('cnpj_cpf', cleanDoc)
-        .maybeSingle();
+        .select('id, cnpj_cpf')
+        .in('cnpj_cpf', docCandidates)
+        .limit(1);
+      const byDoc = Array.isArray(byDocList) && byDocList.length > 0 ? byDocList[0] : null;
       if (byDoc && byDoc.id) {
         existingId = String(byDoc.id);
+        existingDocValue = byDoc.cnpj_cpf ? String(byDoc.cnpj_cpf) : null;
       }
     }
 
+    const cleanDoc = existingDocValue || formattedDoc || rawDoc;
     const recordId = existingId || (item.id && uuidRegex.test(item.id) ? item.id : generateUUID());
 
     const payload: any = {
       id: recordId,
-      tipo_pessoa: item.tipo_pessoa || 'PJ',
+      tipo_pessoa: item.tipo_pessoa || (digits.length === 11 ? 'PF' : 'PJ'),
       categoria: item.categoria || 'EMPRESARIO',
       cnpj_cpf: cleanDoc,
       razao_social: item.razao_social || 'Contribuinte',
       nome_fantasia: item.nome_fantasia || item.razao_social || 'Contribuinte',
       responsavel: item.responsavel || item.nome_proprietario || item.razao_social || 'Responsável',
       nome_proprietario: item.nome_proprietario || item.responsavel || null,
-      email_proprietario: item.email_proprietario ? (item.email_proprietario || '').trim().toLowerCase() : null,
+      email_proprietario: item.email_proprietario ? String(item.email_proprietario).trim().toLowerCase() : null,
       telefone_proprietario: item.telefone_proprietario || null,
-      email: (item.email || '').trim().toLowerCase(),
+      email: String(item.email || '').trim().toLowerCase(),
       telefone: item.telefone || '',
       ramo_atividade: item.ramo_atividade || '',
       bairro: item.bairro || 'Centro',
@@ -2075,54 +2227,104 @@ export async function saveContribuinteToSupabase(item: any): Promise<boolean> {
       data_cadastro: item.data_cadastro || new Date().toISOString()
     };
 
-    // 1ª Tentativa: Upsert por CNPJ/CPF
-    const { error: upsertErr } = await supabase
+    // 1ª Tentativa: Se já encontrou por ID, atualiza diretamente
+    let upsertErr: any = null;
+    if (existingId) {
+      const { error: updExistingErr } = await supabase
+        .from('contribuintes')
+        .update(payload)
+        .eq('id', existingId);
+      if (!updExistingErr) return true;
+      upsertErr = updExistingErr;
+    }
+
+    // 2ª Tentativa: Upsert por CNPJ/CPF
+    const resUpsertDoc = await supabase
       .from('contribuintes')
       .upsert(payload, { onConflict: 'cnpj_cpf' });
+    if (!resUpsertDoc.error) return true;
+    upsertErr = resUpsertDoc.error;
 
-    if (!upsertErr) return true;
-
-    // 2ª Tentativa: Upsert por ID
+    // 3ª Tentativa: Upsert por ID
     const { error: upsertErrId } = await supabase
       .from('contribuintes')
       .upsert(payload, { onConflict: 'id' });
-
     if (!upsertErrId) return true;
 
-    // 3ª Tentativa: Update direto se existir
+    // 4ª Tentativa: Update direto se existir por CNPJ/CPF
+    let updErr: any = null;
     if (cleanDoc) {
-      const { error: updErr } = await supabase
+      const resUpd = await supabase
         .from('contribuintes')
         .update(payload)
         .eq('cnpj_cpf', cleanDoc);
-      if (!updErr) return true;
+      if (!resUpd.error) return true;
+      updErr = resUpd.error;
     }
 
-    // 4ª Tentativa: Insert sem ID explícito
-    const { id, ...withoutId } = payload;
+    // 5ª Tentativa: Insert sem ID explícito
+    const { id: _omittedId, ...withoutId } = payload;
     const { error: insErr } = await supabase.from('contribuintes').insert(withoutId);
     if (!insErr) return true;
 
-    // Se houve erro de coluna inexistente em banco antigo, tenta com payload básico de compatibilidade
-    if (upsertErr?.message?.includes('column') || insErr?.message?.includes('column')) {
+    const errs = [upsertErr, upsertErrId, updErr, insErr].filter(Boolean);
+    const hasColumnError = errs.some(
+      (e) =>
+        e?.code === '42703' ||
+        e?.code === 'PGRST204' ||
+        String(e?.message || '').includes('column') ||
+        String(e?.message || '').includes('does not exist') ||
+        String(e?.message || '').includes('schema cache')
+    );
+
+    // Se houve erro de coluna inexistente em banco antigo, tenta mantendo endereço/proprietário/CNAEs primeiro
+    if (hasColumnError) {
+      const midPayload: any = {
+        id: recordId,
+        tipo_pessoa: payload.tipo_pessoa,
+        categoria: payload.categoria,
+        cnpj_cpf: cleanDoc,
+        razao_social: payload.razao_social,
+        nome_fantasia: payload.nome_fantasia,
+        responsavel: payload.responsavel,
+        nome_proprietario: payload.nome_proprietario,
+        email: payload.email,
+        telefone: payload.telefone,
+        ramo_atividade: payload.ramo_atividade,
+        bairro: payload.bairro,
+        endereco: payload.endereco,
+        senha: payload.senha,
+        data_abertura: payload.data_abertura,
+        situacao_cadastral: payload.situacao_cadastral,
+        cnae_principal: payload.cnae_principal,
+        cnaes: payload.cnaes,
+        data_cadastro: payload.data_cadastro
+      };
+      const midRes = existingId
+        ? await supabase.from('contribuintes').update(midPayload).eq('id', existingId)
+        : await supabase.from('contribuintes').upsert(midPayload, { onConflict: 'cnpj_cpf' });
+      if (!midRes.error) return true;
+
       const legacyPayload: any = {
         id: recordId,
-        tipo_pessoa: item.tipo_pessoa || 'PJ',
-        categoria: item.categoria || 'EMPRESARIO',
+        tipo_pessoa: payload.tipo_pessoa,
+        categoria: payload.categoria,
         cnpj_cpf: cleanDoc,
-        razao_social: item.razao_social || 'Contribuinte',
-        nome_fantasia: item.nome_fantasia || item.razao_social || 'Contribuinte',
-        responsavel: item.responsavel || item.razao_social || 'Responsável',
-        email: (item.email || '').trim().toLowerCase(),
-        telefone: item.telefone || '',
-        ramo_atividade: item.ramo_atividade || '',
-        bairro: item.bairro || 'Centro',
-        endereco: item.endereco || '',
-        senha: item.senha || '123456',
-        data_cadastro: item.data_cadastro || new Date().toISOString()
+        razao_social: payload.razao_social,
+        nome_fantasia: payload.nome_fantasia,
+        responsavel: payload.responsavel,
+        email: payload.email,
+        telefone: payload.telefone,
+        ramo_atividade: payload.ramo_atividade,
+        bairro: payload.bairro,
+        endereco: payload.endereco,
+        senha: payload.senha,
+        data_cadastro: payload.data_cadastro
       };
-      const { error: legacyErr } = await supabase.from('contribuintes').upsert(legacyPayload, { onConflict: 'cnpj_cpf' });
-      if (!legacyErr) return true;
+      const legacyRes = existingId
+        ? await supabase.from('contribuintes').update(legacyPayload).eq('id', existingId)
+        : await supabase.from('contribuintes').upsert(legacyPayload, { onConflict: 'cnpj_cpf' });
+      if (!legacyRes.error) return true;
     }
 
     console.warn('Falha em todas as tentativas de salvar contribuinte no Supabase:', insErr?.message || upsertErr?.message);

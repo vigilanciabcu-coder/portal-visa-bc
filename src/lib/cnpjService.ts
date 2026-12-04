@@ -6,6 +6,7 @@ export interface CnpjData {
   cep?: string;
   rua_api: string;
   num_api: string;
+  complemento?: string;
   bairro: string;
   cnae: string;
   cnaes?: string[];
@@ -98,6 +99,43 @@ function formatCnae(code: string | number | undefined, desc: string | undefined)
   return desc ? `${formattedCode} - ${desc.toUpperCase().trim()}` : formattedCode;
 }
 
+function extractSocioOuTitular(d: any): string {
+  const qsa: any[] = Array.isArray(d?.qsa) ? d.qsa : [];
+  if (qsa.length > 0) {
+    const preferred =
+      qsa.find((s) => {
+        const qual = String(s?.qualificacao_socio || s?.qual || '').toUpperCase();
+        return (
+          qual.includes('ADMINISTRADOR') ||
+          qual.includes('TITULAR') ||
+          qual.includes('PRESIDENTE') ||
+          qual.includes('EMPRESÁRIO') ||
+          qual.includes('EMPRESARIO')
+        );
+      }) || qsa[0];
+    const nome = String(preferred?.nome_socio || preferred?.nome || '').trim();
+    if (nome) return nome;
+  }
+  const razaoRaw = String(d?.razao_social || d?.nome || '').trim();
+  const nat = String(d?.natureza_juridica || d?.codigo_natureza_juridica || '').toUpperCase();
+  const isMeiOrEi =
+    Boolean(d?.opcao_pelo_mei) ||
+    nat.includes('EMPRES') ||
+    nat.includes('2135') ||
+    nat.includes('213-5') ||
+    /^\d{2}\.\d{3}\.\d{3}\s+/.test(razaoRaw) ||
+    /\s+\d{11}$/.test(razaoRaw);
+  if (isMeiOrEi && razaoRaw) {
+    const cleaned = razaoRaw
+      .replace(/^\d{2}\.\d{3}\.\d{3}\s+/, '')
+      .replace(/\s+\d{11}$/, '')
+      .replace(/\s+\d{3}\.\d{3}\.\d{3}-\d{2}$/, '')
+      .trim();
+    if (cleaned) return cleaned;
+  }
+  return '';
+}
+
 function classifyActivity(desc: string): { tipo: string; risco: 'BAIXO' | 'MÉDIO' | 'ALTO' } {
   const d = desc.toLowerCase();
   if (d.includes('feira') || d.includes('ambulante')) {
@@ -163,7 +201,7 @@ export async function fetchCnpj(cleanCnpj: string): Promise<CnpjData> {
       const dataAbertura = d.data_inicio_atividade || d.abertura || '';
       const dataSit = d.data_situacao_cadastral || d.data_situacao || '';
       const cnaeCode = String(d.cnae_fiscal || d.cnae_fiscal_codigo || d.codigo || '').trim();
-      const socioNome = d.qsa?.[0]?.nome_socio || d.qsa?.[0]?.nome || '';
+      const socioNome = extractSocioOuTitular(d);
       const cepFormatado = formatCep(d.cep);
 
       return {
@@ -174,6 +212,7 @@ export async function fetchCnpj(cleanCnpj: string): Promise<CnpjData> {
         cep: cepFormatado || '88330-000',
         rua_api: rua,
         num_api: d.numero || '100',
+        complemento: d.complemento || '',
         bairro: d.bairro || 'Centro',
         cnae: cnaeDesc,
         cnaes: allCnaes.length > 0 ? allCnaes : [primaryCnae || cnaeDesc],
@@ -219,7 +258,7 @@ export async function fetchCnpj(cleanCnpj: string): Promise<CnpjData> {
       const dataAbertura = d.data_inicio_atividade || d.abertura || '';
       const dataSit = d.data_situacao_cadastral || d.data_situacao || '';
       const cnaeCode = String(d.cnae_fiscal || d.cnae_fiscal_codigo || d.codigo || '').trim();
-      const socioNome = d.qsa?.[0]?.nome_socio || d.qsa?.[0]?.nome || '';
+      const socioNome = extractSocioOuTitular(d);
       const cepFormatado = formatCep(d.cep);
 
       return {
@@ -230,6 +269,7 @@ export async function fetchCnpj(cleanCnpj: string): Promise<CnpjData> {
         cep: cepFormatado || '88330-000',
         rua_api: rua,
         num_api: d.numero || '100',
+        complemento: d.complemento || '',
         bairro: d.bairro || 'Centro',
         cnae: cnaeDesc,
         cnaes: allCnaes.length > 0 ? allCnaes : [primaryCnae || cnaeDesc],

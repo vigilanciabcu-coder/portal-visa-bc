@@ -1,17 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ALMOXARIFADO_SETORES_PADRAO,
+  AlmoxarifadoSetor,
   AlvaraSanitarioItem,
   AmostraLaboratorioItem,
-  CcpuEstoqueItem,
-  CcpuOcorrenciaItem,
   CidadaoProfile,
   ContabilidadeProfile,
   ContribuinteProfile,
   DocumentoContabilidade,
+  EscalaItem,
   MODULOS_SISTEMA,
   PRESET_PAGINAS,
   PastaVisaItem,
   PontoColetaLaboratorio,
+  PorteEmpresa,
   ProcessoItem,
   SolicitacaoLaudoPotabilidadeItem,
   TramitacaoItem,
@@ -19,13 +21,21 @@ import {
   UserProfile,
   UserRole,
   UserSetor,
+  getUserAlmoxarifadoScope,
 } from '../../types';
 import {
+  ChecklistStatusValue,
   ExternalUserScope,
   SinncDashboardMetrics,
   diffDaysFromToday,
   formatShortBrDate,
+  getChecklistTemplateByPorte,
+  inferPorteEmpresa,
+  loadContabChecklistState,
+  loadContabClientesMeta,
   safeReadLocalArray,
+  saveContabChecklistItemStatus,
+  saveContabClienteMeta,
 } from './sinncTypes';
 import {
   cleanDoc,
@@ -34,7 +44,10 @@ import {
   isValidDocLength,
   loadAllPastasUnificadas,
   obterOuCriarPastaPorCpfCnpj,
+  upsertContribuinteFromCnpjOrForm,
 } from '../../lib/pastaVisaService';
+import { fetchCnpj } from '../../lib/cnpjService';
+import { INITIAL_CONTABILIDADES, INITIAL_CONTRIBUINTES } from '../../data/mockData';
 import {
   fetchCidadaosFromSupabase,
   fetchContabilidadesFromSupabase,
@@ -45,29 +58,23 @@ import {
   saveContribuinteToSupabase,
   saveDocumentoContabilidadeToSupabase,
 } from '../../lib/supabaseService';
-import {
-  fetchCcpuOcorrencias,
-  getLocalCcpuOcorrencias,
-  saveCcpuOcorrencia,
-} from '../../lib/ccpuOcorrenciasService';
-import {
-  baixarEstoquePorOcorrencia,
-  fetchCcpuEstoque,
-  getLocalCcpuEstoqueItens,
-} from '../../lib/ccpuEstoqueService';
-import { CcpuNovaOcorrenciaModal } from '../ccpu/CcpuNovaOcorrenciaModal';
-import { CcpuRelatorioOficialModal } from '../ccpu/CcpuRelatorioOficialModal';
 import { SinncWorkflowModalKind } from './SinncDemoWorkflowModals';
+import { SinncAgendaColetivaConfigPanel } from './SinncAgendaColetivaConfigPanel';
+import { canUserManageCollectiveAgenda } from '../../lib/capaAgendaService';
+import {
+  adicionarSetorAlmoxarifado,
+  getAlmoxarifadoSetoresDisponiveis,
+  normalizeSetorAlmoxarifado,
+} from '../../lib/ccpuEstoqueService';
 import {
   ArrowUpRight,
   Award,
   Briefcase,
-  Bug,
   Building2,
+  Calendar,
   Check,
   CheckCircle2,
-  Copy,
-  Database,
+  Download,
   Droplet,
   Edit2,
   FileCheck2,
@@ -78,14 +85,17 @@ import {
   Paperclip,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   UserCheck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 
 // Helpers locais compartilhados (mantendo sincronia 100% com o Portal Clássico)
@@ -139,7 +149,7 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
   const isFeirante =
     currentUser?.categoria_contribuinte === 'FEIRANTE' ||
     (currentUser?.cargo || '').toUpperCase().includes('FEIRANTE');
-  const [subTab, setSubTab] = useState<'acompanhamento' | 'servicos' | 'alvaras' | 'perfil'>('acompanhamento');
+  const [subTab, setSubTab] = useState<'acompanhamento' | 'servicos' | 'alvaras' | 'documentos' | 'perfil'>('acompanhamento');
   const [buscaDoc, setBuscaDoc] = useState<string>(isExternal ? '' : (currentUser?.cpf || currentUser?.cnpj || ''));
   const [selectedProcId, setSelectedProcId] = useState<string | null>(null);
   const [respostaTexto, setRespostaTexto] = useState('');
@@ -147,28 +157,265 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
   const [enviando, setEnviando] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  // Cofre compartilhado & checklists da própria empresa
+  const [docsEmpresa, setDocsEmpresa] = useState<DocumentoContabilidade[]>(() =>
+    safeReadLocalArray<DocumentoContabilidade>(LS_DOCS_CONTAB)
+  );
+  const [docTipoEmp, setDocTipoEmp] = useState('PGRSS');
+  const [docArquivoEmp, setDocArquivoEmp] = useState('');
+  const [docValidadeEmp, setDocValidadeEmp] = useState('');
+  const [docObsEmp, setDocObsEmp] = useState('');
+  const [metaTickEmp, setMetaTickEmp] = useState(0);
+
   // Cadastro de Munícipe / Contribuinte
   const [cidadaos, setCidadaos] = useState<CidadaoProfile[]>(() => safeReadLocalArray<CidadaoProfile>(LS_CIDADAO));
-  const [perfilNome, setPerfilNome] = useState(currentUser?.nome_completo || '');
+  const [perfilNome, setPerfilNome] = useState(
+    externalScope?.prefillProfile?.razaoSocial || currentUser?.nome_completo || ''
+  );
   const [perfilCpfCnpj, setPerfilCpfCnpj] = useState(
     (externalScope?.primaryDoc ? formatDoc(externalScope.primaryDoc) : '') || currentUser?.cpf || currentUser?.cnpj || ''
   );
-  const [perfilEmail, setPerfilEmail] = useState(currentUser?.email || '');
-  const [perfilTelefone, setPerfilTelefone] = useState(currentUser?.telefone || '');
-  const [perfilBairro, setPerfilBairro] = useState(currentUser?.bairro || '');
-  const [perfilEndereco, setPerfilEndereco] = useState(currentUser?.endereco || '');
+  const [perfilEmail, setPerfilEmail] = useState(
+    externalScope?.prefillProfile?.email || currentUser?.email || ''
+  );
+  const [perfilTelefone, setPerfilTelefone] = useState(
+    externalScope?.prefillProfile?.telefone || currentUser?.telefone || ''
+  );
+  const [perfilBairro, setPerfilBairro] = useState(
+    externalScope?.prefillProfile?.bairro || currentUser?.bairro || ''
+  );
+  const [perfilEndereco, setPerfilEndereco] = useState(
+    externalScope?.prefillProfile?.endereco || currentUser?.endereco || ''
+  );
+  const [perfilProprietario, setPerfilProprietario] = useState(
+    externalScope?.prefillProfile?.proprietario || currentUser?.nome_proprietario || ''
+  );
+  const [perfilCep, setPerfilCep] = useState(externalScope?.prefillProfile?.cep || '');
+  const [perfilMunicipioUf, setPerfilMunicipioUf] = useState(() => {
+    const mun = externalScope?.prefillProfile?.municipio || '';
+    const uf = externalScope?.prefillProfile?.estado || '';
+    return mun ? `${mun}${uf ? `/${uf}` : ''}` : '';
+  });
   const [perfilSenha, setPerfilSenha] = useState('123456');
   const [salvandoPerfil, setSalvandoPerfil] = useState(false);
+  const [buscandoReceitaPerfil, setBuscandoReceitaPerfil] = useState(false);
+  const [receitaPerfilAviso, setReceitaPerfilAviso] = useState<string | null>(null);
+  const autoReceitaFetchedDocRef = useRef<string>('');
+  const lastPrefillDocRef = useRef<string>('');
 
   useEffect(() => {
-    if (isExternal) return;
+    void fetchDocumentosContabilidadeFromSupabase().then((remoteDocs) => {
+      if (remoteDocs && remoteDocs.length > 0) {
+        setDocsEmpresa(remoteDocs);
+        saveLocalArray(LS_DOCS_CONTAB, remoteDocs);
+      }
+    });
+    const onMeta = () => setMetaTickEmp((v) => v + 1);
+    window.addEventListener('visa_contab_meta_updated', onMeta);
+    if (isExternal) {
+      return () => {
+        window.removeEventListener('visa_contab_meta_updated', onMeta);
+      };
+    }
     void fetchCidadaosFromSupabase().then((remote) => {
       if (remote && remote.length > 0) {
         setCidadaos(remote);
         saveLocalArray(LS_CIDADAO, remote);
       }
     });
+    return () => {
+      window.removeEventListener('visa_contab_meta_updated', onMeta);
+    };
   }, [isExternal]);
+
+  const primaryDocClean = cleanDoc(externalScope?.primaryDoc || perfilCpfCnpj || currentUser?.cnpj || currentUser?.cpf);
+
+  useEffect(() => {
+    const pre = externalScope?.prefillProfile;
+    const preDocClean = cleanDoc(externalScope?.primaryDoc || pre?.doc);
+    if (!pre && !preDocClean) return;
+    const docChanged = preDocClean && preDocClean !== lastPrefillDocRef.current;
+    if (docChanged) {
+      lastPrefillDocRef.current = preDocClean;
+      setPerfilCpfCnpj(formatDoc(preDocClean));
+    }
+    if (pre?.razaoSocial && (docChanged || !perfilNome.trim())) setPerfilNome(pre.razaoSocial);
+    if (pre?.email && (docChanged || !perfilEmail.trim())) setPerfilEmail(pre.email);
+    if (pre?.telefone && (docChanged || !perfilTelefone.trim())) setPerfilTelefone(pre.telefone);
+    if (pre?.bairro && (docChanged || !perfilBairro.trim())) setPerfilBairro(pre.bairro);
+    if (pre?.endereco && (docChanged || !perfilEndereco.trim())) setPerfilEndereco(pre.endereco);
+    if (pre?.proprietario && (docChanged || !perfilProprietario.trim())) setPerfilProprietario(pre.proprietario);
+    if (pre?.cep && (docChanged || !perfilCep.trim())) setPerfilCep(pre.cep);
+    if (pre?.municipio && (docChanged || !perfilMunicipioUf.trim())) {
+      setPerfilMunicipioUf(`${pre.municipio}${pre.estado ? `/${pre.estado}` : ''}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalScope?.primaryDoc, externalScope?.prefillProfile]);
+
+  const consultarDadosReceitaEmpresa = async (forceOverwrite: boolean) => {
+    const docAlvo = cleanDoc(perfilCpfCnpj || externalScope?.primaryDoc || primaryDocClean);
+    if (docAlvo.length !== 14) return;
+    setBuscandoReceitaPerfil(true);
+    try {
+      const rf = await fetchCnpj(docAlvo);
+      if (!rf) return;
+      const baseEnd = [rf.rua_api, rf.num_api].filter(Boolean).join(', ');
+      const enderecoRf = rf.complemento ? `${baseEnd} - ${rf.complemento}` : baseEnd;
+      const proprietarioRf = (rf.nome_proprietario || rf.responsavel || '').trim();
+      const munUfRf = rf.municipio ? `${rf.municipio}${rf.estado ? `/${rf.estado}` : ''}` : '';
+      const isGenericOwner = (val?: string) => {
+        const u = String(val || '').trim().toUpperCase();
+        return (
+          !u ||
+          u === 'PROPRIETÁRIO RESPONSÁVEL' ||
+          u === 'RESPONSÁVEL CADASTRADO' ||
+          u === 'RESPONSÁVEL TÉCNICO' ||
+          u === 'GERENTE RESPONSÁVEL' ||
+          u === 'PROPRIETÁRIO CADASTRADO'
+        );
+      };
+
+      const nextRazao = rf.razao && (forceOverwrite || !perfilNome.trim()) ? rf.razao : perfilNome;
+      const nextEndereco = enderecoRf && (forceOverwrite || !perfilEndereco.trim()) ? enderecoRf : perfilEndereco;
+      const nextBairro =
+        rf.bairro && (forceOverwrite || !perfilBairro.trim() || perfilBairro.trim().toLowerCase() === 'centro')
+          ? rf.bairro
+          : perfilBairro;
+      const nextCep = rf.cep && (forceOverwrite || !perfilCep.trim()) ? rf.cep : perfilCep;
+      const nextMunUf = munUfRf && (forceOverwrite || !perfilMunicipioUf.trim()) ? munUfRf : perfilMunicipioUf;
+      const nextProp =
+        proprietarioRf && !isGenericOwner(proprietarioRf) && (forceOverwrite || isGenericOwner(perfilProprietario))
+          ? proprietarioRf
+          : proprietarioRf && forceOverwrite && !perfilProprietario.trim()
+          ? proprietarioRf
+          : perfilProprietario;
+      const nextTelefone = rf.telefone && (forceOverwrite || !perfilTelefone.trim()) ? rf.telefone : perfilTelefone;
+      const nextEmail = rf.email && (forceOverwrite || !perfilEmail.trim()) ? rf.email.toLowerCase() : perfilEmail;
+
+      if (nextRazao !== perfilNome) setPerfilNome(nextRazao);
+      if (nextEndereco !== perfilEndereco) setPerfilEndereco(nextEndereco);
+      if (nextBairro !== perfilBairro) setPerfilBairro(nextBairro);
+      if (nextCep !== perfilCep) setPerfilCep(nextCep);
+      if (nextMunUf !== perfilMunicipioUf) setPerfilMunicipioUf(nextMunUf);
+      if (nextProp !== perfilProprietario) setPerfilProprietario(nextProp);
+      if (nextTelefone !== perfilTelefone) setPerfilTelefone(nextTelefone);
+      if (nextEmail !== perfilEmail) setPerfilEmail(nextEmail);
+
+      const [munVal, ufVal] = nextMunUf.split('/').map((s) => s.trim());
+      const syncRes = await upsertContribuinteFromCnpjOrForm(
+        docAlvo,
+        {
+          razao_social: nextRazao,
+          nome_proprietario: nextProp,
+          responsavel: nextProp,
+          endereco: nextEndereco,
+          bairro: nextBairro,
+          cep: nextCep,
+          municipio: munVal,
+          estado: ufVal,
+          telefone: nextTelefone,
+          email: nextEmail,
+          forceOverwrite,
+        },
+        rf
+      );
+
+      setReceitaPerfilAviso(
+        syncRes?.savedRemote
+          ? forceOverwrite
+            ? 'Dados atualizados a partir da Receita Federal e salvos no banco de dados.'
+            : 'Dados complementados pela Receita Federal e salvos automaticamente no banco.'
+          : forceOverwrite
+          ? 'Dados atualizados a partir da Receita Federal.'
+          : 'Dados complementados automaticamente pela API da Receita Federal.'
+      );
+    } catch {
+      if (forceOverwrite) {
+        setFeedback('Não foi possível consultar a Receita Federal neste momento.');
+      }
+    } finally {
+      setBuscandoReceitaPerfil(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isContribuinte) return;
+    if (primaryDocClean.length !== 14) return;
+    if (autoReceitaFetchedDocRef.current === primaryDocClean) return;
+    const needsEnrichment =
+      !perfilEndereco.trim() ||
+      !perfilProprietario.trim() ||
+      !perfilCep.trim() ||
+      !perfilMunicipioUf.trim();
+    if (!needsEnrichment) return;
+    autoReceitaFetchedDocRef.current = primaryDocClean;
+    void consultarDadosReceitaEmpresa(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isContribuinte, primaryDocClean]);
+
+  const empresaPorte = useMemo<PorteEmpresa>(() => {
+    const meta = loadContabClientesMeta()[primaryDocClean];
+    return inferPorteEmpresa(
+      perfilNome || currentUser?.nome_completo,
+      primaryDocClean,
+      meta?.porte || externalScope?.prefillProfile?.porte
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [primaryDocClean, perfilNome, currentUser?.nome_completo, externalScope?.prefillProfile?.porte, metaTickEmp]);
+
+  const contabilidadeVinculada = useMemo(() => {
+    if (!primaryDocClean) return null;
+    const localContab = safeReadLocalArray<ContabilidadeProfile>(LS_CONTABILIDADES);
+    const list = localContab.length > 0 ? localContab : INITIAL_CONTABILIDADES;
+    return list.find((c) => (c.cnpjs_vinculados || []).some((d) => cleanDoc(d) === primaryDocClean)) || null;
+  }, [primaryDocClean, metaTickEmp]);
+
+  const permissaoContadorAtual = useMemo<'TOTAL' | 'CONSULTA'>(() => {
+    return loadContabClientesMeta()[primaryDocClean]?.permissaoContador || 'TOTAL';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [primaryDocClean, metaTickEmp]);
+
+  const docsCompartilhadosEmpresa = useMemo(() => {
+    if (!primaryDocClean) return [];
+    return docsEmpresa.filter((d) => cleanDoc(d.cnpj_empresa) === primaryDocClean);
+  }, [docsEmpresa, primaryDocClean]);
+
+  const checklistEmpresaItems = useMemo(
+    () => getChecklistTemplateByPorte(empresaPorte, metrics.pastasLocais[0]?.grau_risco),
+    [empresaPorte, metrics.pastasLocais]
+  );
+
+  const checklistEmpresaState = useMemo(
+    () => (primaryDocClean ? loadContabChecklistState(primaryDocClean) : {}),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [primaryDocClean, metaTickEmp]
+  );
+
+  const handleEnviarDocEmpresa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!primaryDocClean || !docArquivoEmp.trim()) return;
+    const novoDoc: DocumentoContabilidade = {
+      id: `doc-emp-${Date.now()}`,
+      cnpj_empresa: formatDoc(primaryDocClean),
+      tipo_documento: docTipoEmp,
+      nome_arquivo: docArquivoEmp.trim(),
+      data_envio: new Date().toISOString().slice(0, 10),
+      validade: docValidadeEmp || undefined,
+      enviado_por: `Empresa (${perfilNome || currentUser?.nome_completo || 'Contribuinte'})`,
+      origem_perfil: 'CONTRIBUINTE',
+      status: 'ANALISE',
+      observacao: docObsEmp.trim(),
+    };
+    const next = [novoDoc, ...docsEmpresa];
+    setDocsEmpresa(next);
+    saveLocalArray(LS_DOCS_CONTAB, next);
+    await saveDocumentoContabilidadeToSupabase(novoDoc);
+    setDocArquivoEmp('');
+    setDocValidadeEmp('');
+    setDocObsEmp('');
+    setFeedback(`Documento ${novoDoc.tipo_documento} salvo no cofre compartilhado.`);
+    setTimeout(() => setFeedback(null), 4000);
+  };
 
   const rowPad = compactDensity ? 'py-2 px-3' : 'py-2.5 px-3.5';
   const buscaNorm = buscaDoc.trim().toLowerCase();
@@ -291,7 +538,7 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
   const handleSalvarPerfilMunicipe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!perfilNome.trim() || !isValidDocLength(perfilCpfCnpj)) {
-      setFeedback('Informe o nome completo e um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.');
+      setFeedback('Informe o nome completo/razão social e um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.');
       return;
     }
     setSalvandoPerfil(true);
@@ -310,6 +557,51 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
           criado_por: 'Portal do Munícipe (Capa Teste)',
         });
         pastaVinculada = pasta;
+      }
+
+      if (isContribuinte) {
+        const localContribs = safeReadLocalArray<ContribuinteProfile>(LS_CONTRIBUINTES);
+        const existingContrib =
+          localContribs.find(
+            (c) =>
+              (currentUser?.contribuinte_id && c.id === currentUser.contribuinte_id) ||
+              (currentUser?.id && c.id === currentUser.id) ||
+              cleanDoc(c.cnpj_cpf) === limpo
+          ) || null;
+        const [munParsed, ufParsed] = perfilMunicipioUf.split('/').map((s) => s.trim());
+        const updatedContrib: ContribuinteProfile = {
+          ...(existingContrib || {}),
+          id: existingContrib?.id || currentUser?.contribuinte_id || currentUser?.id || `contrib-${limpo || Date.now()}`,
+          tipo_pessoa: limpo.length === 14 ? 'PJ' : 'PF',
+          categoria: existingContrib?.categoria || currentUser?.categoria_contribuinte || 'EMPRESARIO',
+          cnpj_cpf: formatDoc(perfilCpfCnpj),
+          razao_social: perfilNome.trim(),
+          nome_fantasia: existingContrib?.nome_fantasia || perfilNome.trim(),
+          porte: existingContrib?.porte || empresaPorte,
+          responsavel: perfilProprietario.trim() || existingContrib?.responsavel || perfilNome.trim(),
+          nome_proprietario: perfilProprietario.trim() || existingContrib?.nome_proprietario || '',
+          email: perfilEmail.trim().toLowerCase(),
+          telefone: perfilTelefone.trim(),
+          bairro: perfilBairro.trim() || 'Centro',
+          endereco: perfilEndereco.trim(),
+          cep: perfilCep.trim() || existingContrib?.cep || '',
+          municipio: munParsed || existingContrib?.municipio || '',
+          estado: ufParsed || existingContrib?.estado || '',
+          senha: perfilSenha || existingContrib?.senha || '123456',
+          data_cadastro: existingContrib?.data_cadastro || new Date().toISOString().slice(0, 10),
+        };
+        const baseList = localContribs.length > 0 ? localContribs : INITIAL_CONTRIBUINTES;
+        const nextContribs = [
+          updatedContrib,
+          ...baseList.filter((c) => cleanDoc(c.cnpj_cpf) !== limpo && c.id !== updatedContrib.id),
+        ];
+        saveLocalArray(LS_CONTRIBUINTES, nextContribs);
+        await saveContribuinteToSupabase(updatedContrib);
+        window.dispatchEvent(new Event('visa_contribuintes_updated'));
+        onRefreshState();
+        setReceitaPerfilAviso(null);
+        setFeedback('Dados da empresa (incluindo endereço e proprietário) salvos com sucesso.');
+        return;
       }
 
       const novoCid: CidadaoProfile = {
@@ -420,6 +712,7 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
             { id: 'acompanhamento', label: `Processos & Notificações (${processosMunicipe.length})` },
             { id: 'servicos', label: 'Solicitar Serviços' },
             { id: 'alvaras', label: `Meus Alvarás (${alvarasMunicipe.length})` },
+            ...(isContribuinte ? [{ id: 'documentos', label: `Cofre & Checklist (${docsCompartilhadosEmpresa.length})` }] : []),
             { id: 'perfil', label: isContribuinte ? 'Dados da Empresa' : 'Cadastro de Munícipe' },
           ].map((t) => (
             <button
@@ -499,6 +792,11 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
                             <div className="font-medium text-slate-800">{proc.assunto || 'Solicitação Sanitária'}</div>
                             <div className="text-[11px] text-slate-500">
                               {proc.razao_social} · Fiscal: {proc.fiscal_responsavel || 'Em triagem'}
+                              {proc.origem_solicitacao === 'PORTAL_CONTADOR' && (
+                                <span className="ml-1.5 text-[#285277] font-medium">
+                                  · Via Contabilidade ({proc.solicitante_nome || 'Contador'})
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className={`${rowPad} whitespace-nowrap`}>
@@ -727,15 +1025,191 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
         </div>
       )}
 
+      {subTab === 'documentos' && isContribuinte && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-800">
+                  Checklist Sanitário da Empresa — Porte {empresaPorte}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Itens adaptados ao porte e grau de risco. Alterações são visíveis em tempo real para o escritório contábil vinculado.
+                </p>
+              </div>
+              <select
+                value={empresaPorte}
+                onChange={(e) => {
+                  if (!primaryDocClean) return;
+                  saveContabClienteMeta({
+                    docLimpo: primaryDocClean,
+                    porte: e.target.value as PorteEmpresa,
+                  });
+                }}
+                className="rounded border border-slate-300 bg-[#f8fafc] px-2.5 py-1 text-xs font-medium text-slate-800"
+              >
+                <option value="MEI">Porte: MEI</option>
+                <option value="ME">Porte: ME</option>
+                <option value="EPP">Porte: EPP</option>
+                <option value="DEMAIS">Porte: Demais Portes</option>
+              </select>
+            </div>
+            <div className="divide-y divide-slate-200/70 border border-slate-200/80 rounded-md overflow-hidden">
+              {checklistEmpresaItems.map((item) => {
+                const st = checklistEmpresaState[item.id] || 'PENDENTE';
+                return (
+                  <div key={item.id} className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white hover:bg-[#f8fafc]">
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-800 flex items-center gap-2">
+                        <span>{item.titulo}</span>
+                        <span className="text-[10px] font-semibold text-slate-500 uppercase">{item.categoria}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">{item.descricao}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <select
+                        value={st}
+                        onChange={(e) => {
+                          if (!primaryDocClean) return;
+                          saveContabChecklistItemStatus(primaryDocClean, item.id, e.target.value as ChecklistStatusValue);
+                        }}
+                        className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                          st === 'EM_DIA'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : st === 'NAO_APLICAVEL'
+                            ? 'border-slate-200 bg-slate-100 text-slate-500'
+                            : 'border-amber-200 bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        <option value="PENDENTE">Pendente</option>
+                        <option value="EM_DIA">Em Dia</option>
+                        <option value="NAO_APLICAVEL">Não Aplicável</option>
+                      </select>
+                      {item.servicoSugerido && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenWorkflowModal('nova_demanda', pastaEncontrada, item.servicoSugerido)}
+                          className="px-2 py-1 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          Solicitar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <form onSubmit={handleEnviarDocEmpresa} className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs">
+              <h3 className="text-xs font-semibold text-slate-800">Enviar Documento para o Cofre Compartilhado</h3>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Tipo de Documento</label>
+                <select value={docTipoEmp} onChange={(e) => setDocTipoEmp(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
+                  <option value="PGRSS">PGRSS</option>
+                  <option value="Manual de Boas Práticas">Manual de Boas Práticas</option>
+                  <option value="Laudo de Dedetização">Laudo de Dedetização (CCPU)</option>
+                  <option value="Laudo de Potabilidade">Laudo de Potabilidade da Água</option>
+                  <option value="Contrato Social / Alteração">Contrato Social / Alteração</option>
+                  <option value="Comprovante de Taxa / TMI">Comprovante de Taxa / TMI</option>
+                  <option value="ART / CRT Responsável Técnico">ART / CRT Responsável Técnico</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Arquivo / Referência *</label>
+                  <input
+                    type="text"
+                    required
+                    value={docArquivoEmp}
+                    onChange={(e) => setDocArquivoEmp(e.target.value)}
+                    placeholder="Ex: Dedetizacao_2026.pdf"
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Validade (opcional)</label>
+                  <input
+                    type="date"
+                    value={docValidadeEmp}
+                    onChange={(e) => setDocValidadeEmp(e.target.value)}
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Observações</label>
+                <textarea rows={2} value={docObsEmp} onChange={(e) => setDocObsEmp(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
+              </div>
+              <button type="submit" className="px-3.5 py-1.5 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium cursor-pointer">
+                Salvar no Cofre da Empresa
+              </button>
+            </form>
+
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-[#f4f6f9] border-b border-slate-200 text-xs font-semibold text-slate-700">
+                Documentos da Empresa &amp; Contabilidade ({docsCompartilhadosEmpresa.length})
+              </div>
+              <div className="divide-y divide-slate-200/80 text-xs">
+                {docsCompartilhadosEmpresa.length === 0 ? (
+                  <p className="p-6 text-center text-slate-400">Nenhum documento enviado ainda.</p>
+                ) : (
+                  docsCompartilhadosEmpresa.map((d) => {
+                    const diasVal = d.validade ? diffDaysFromToday(d.validade) : null;
+                    return (
+                      <div key={d.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-800 truncate">{d.tipo_documento} · {d.nome_arquivo}</div>
+                          <div className="text-[11px] text-slate-500">
+                            Enviado em {formatShortBrDate(d.data_envio)}
+                            {d.enviado_por ? ` · Por: ${d.enviado_por}` : ''}
+                            {d.validade ? ` · Validade: ${formatShortBrDate(d.validade)}` : ''}
+                          </div>
+                        </div>
+                        <span className={`text-[11px] font-semibold shrink-0 ${diasVal !== null && diasVal < 0 ? 'text-[#a13c46]' : diasVal !== null && diasVal <= 30 ? 'text-amber-700' : 'text-slate-700'}`}>
+                          {diasVal !== null && diasVal < 0 ? 'VENCIDO' : diasVal !== null && diasVal <= 30 ? `Vence em ${diasVal}d` : d.status}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {subTab === 'perfil' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <form onSubmit={handleSalvarPerfilMunicipe} className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs">
-            <h3 className="text-xs font-semibold text-slate-800">
-              {isContribuinte ? 'Dados Cadastrais da Empresa / Contribuinte' : 'Cadastro Rápido de Munícipe / Contribuinte'}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-800">
+                {isContribuinte ? 'Dados Cadastrais da Empresa / Contribuinte' : 'Cadastro Rápido de Munícipe / Contribuinte'}
+              </h3>
+              {cleanDoc(perfilCpfCnpj || externalScope?.primaryDoc).length === 14 && (
+                <button
+                  type="button"
+                  onClick={() => void consultarDadosReceitaEmpresa(true)}
+                  disabled={buscandoReceitaPerfil}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#cfe0ee] bg-[#f4f8fc] hover:bg-[#e6eef6] text-[#285277] text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                  title="Buscar endereço, proprietário e razão social na Receita Federal"
+                >
+                  <RefreshCw className={`w-3 h-3 ${buscandoReceitaPerfil ? 'animate-spin' : ''}`} />
+                  <span>{buscandoReceitaPerfil ? 'Consultando Receita...' : 'Atualizar da Receita'}</span>
+                </button>
+              )}
+            </div>
+            {receitaPerfilAviso && (
+              <div className="px-2.5 py-1.5 rounded border border-[#cfe0ee] bg-[#f4f8fc] text-[11px] text-[#285277]">
+                {receitaPerfilAviso}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">Nome Completo / Razão Social *</label>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  {isContribuinte ? 'Razão Social / Nome Oficial *' : 'Nome Completo / Razão Social *'}
+                </label>
                 <input
                   type="text"
                   required
@@ -758,6 +1232,20 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
                   }`}
                 />
               </div>
+              {isContribuinte && (
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Proprietário / Sócio Administrador (Receita Federal)
+                  </label>
+                  <input
+                    type="text"
+                    value={perfilProprietario}
+                    onChange={(e) => setPerfilProprietario(e.target.value)}
+                    placeholder="Nome do proprietário ou sócio administrador"
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">E-mail</label>
                 <input
@@ -785,7 +1273,55 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
                   className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                 />
               </div>
-              <div>
+              {isContribuinte ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">CEP</label>
+                    <input
+                      type="text"
+                      value={perfilCep}
+                      onChange={(e) => setPerfilCep(e.target.value)}
+                      placeholder="00000-000"
+                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Município / UF</label>
+                    <input
+                      type="text"
+                      value={perfilMunicipioUf}
+                      onChange={(e) => setPerfilMunicipioUf(e.target.value)}
+                      placeholder="Cidade/UF"
+                      className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Senha de Acesso Portal</label>
+                  <input
+                    type="password"
+                    value={perfilSenha}
+                    onChange={(e) => setPerfilSenha(e.target.value)}
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Endereço Completo (Logradouro, Número e Complemento)
+              </label>
+              <input
+                type="text"
+                value={perfilEndereco}
+                onChange={(e) => setPerfilEndereco(e.target.value)}
+                placeholder="Ex: Av. Brasil, 1500 - Sala 02"
+                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            {isContribuinte && (
+              <div className="max-w-xs">
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">Senha de Acesso Portal</label>
                 <input
                   type="password"
@@ -794,16 +1330,7 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
                   className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
                 />
               </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">Endereço Completo</label>
-              <input
-                type="text"
-                value={perfilEndereco}
-                onChange={(e) => setPerfilEndereco(e.target.value)}
-                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-              />
-            </div>
+            )}
             <button
               type="submit"
               disabled={salvandoPerfil}
@@ -824,26 +1351,95 @@ export const SinncMunicipeView: React.FC<SinncMunicipeViewProps> = ({
                 <span>Resumo da Conta Vinculada</span>
               </div>
               <div className="space-y-2 text-slate-600">
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span>Titular</span>
-                  <span className="font-medium text-slate-800">{currentUser?.nome_completo || '—'}</span>
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="shrink-0">Titular</span>
+                  <span className="font-medium text-slate-800 text-right">{perfilNome || currentUser?.nome_completo || '—'}</span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span>Documento</span>
-                  <span className="font-mono text-slate-800">
+                {isContribuinte && (
+                  <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                    <span className="shrink-0">Proprietário</span>
+                    <span className="font-medium text-slate-800 text-right">
+                      {perfilProprietario || externalScope?.prefillProfile?.proprietario || '—'}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="shrink-0">Documento</span>
+                  <span className="font-mono text-slate-800 text-right">
                     {externalScope?.primaryDoc ? formatDoc(externalScope.primaryDoc) : '—'}
                   </span>
                 </div>
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="shrink-0">Endereço</span>
+                  <span className="font-medium text-slate-800 text-right">
+                    {[
+                      perfilEndereco || externalScope?.prefillProfile?.endereco,
+                      perfilBairro || externalScope?.prefillProfile?.bairro,
+                      perfilCep,
+                      perfilMunicipioUf,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '—'}
+                  </span>
+                </div>
+                {isContribuinte && (
+                  <div className="flex justify-between items-center py-1.5 border-b border-slate-100">
+                    <span>Porte da Empresa</span>
+                    <select
+                      value={empresaPorte}
+                      onChange={(e) => {
+                        if (!primaryDocClean) return;
+                        saveContabClienteMeta({ docLimpo: primaryDocClean, porte: e.target.value as PorteEmpresa });
+                      }}
+                      className="rounded border border-slate-300 bg-[#f8fafc] px-2 py-0.5 text-[11px] font-semibold text-[#285277]"
+                    >
+                      <option value="MEI">MEI</option>
+                      <option value="ME">ME</option>
+                      <option value="EPP">EPP</option>
+                      <option value="DEMAIS">Demais Portes</option>
+                    </select>
+                  </div>
+                )}
                 <div className="flex justify-between py-1.5 border-b border-slate-100">
                   <span>Pasta(s) VISA</span>
                   <span className="font-mono font-semibold text-[#285277]">{metrics.pastasLocais.length}</span>
                 </div>
-                <div className="flex justify-between py-1.5">
+                <div className="flex justify-between py-1.5 border-b border-slate-100">
                   <span>Processos / Alvarás</span>
                   <span className="font-mono text-slate-800">
                     {processos.length} proc. · {metrics.alvarasLocais.length} alvará(s)
                   </span>
                 </div>
+                {isContribuinte && (
+                  <div className="pt-1 space-y-1.5">
+                    <div className="flex justify-between items-center">
+                      <span>Escritório Contábil</span>
+                      <span className="font-medium text-slate-800 text-right truncate max-w-[190px]">
+                        {contabilidadeVinculada?.razao_social || 'Nenhum vinculado'}
+                      </span>
+                    </div>
+                    {contabilidadeVinculada && (
+                      <div className="flex justify-between items-center">
+                        <span>Permissão da Contabilidade</span>
+                        <select
+                          value={permissaoContadorAtual}
+                          onChange={(e) => {
+                            if (!primaryDocClean) return;
+                            saveContabClienteMeta({
+                              docLimpo: primaryDocClean,
+                              porte: empresaPorte,
+                              permissaoContador: e.target.value as 'TOTAL' | 'CONSULTA',
+                            });
+                          }}
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                        >
+                          <option value="TOTAL">Acesso Total (Protocolar & Docs)</option>
+                          <option value="CONSULTA">Somente Consulta</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -890,6 +1486,11 @@ interface SinncContadorViewProps {
   externalScope?: ExternalUserScope;
   metrics: SinncDashboardMetrics;
   processos: ProcessoItem[];
+  portfolioPastas?: PastaVisaItem[];
+  portfolioAlvaras?: AlvaraSanitarioItem[];
+  portfolioProcessos?: ProcessoItem[];
+  selectedClientDoc?: string | null;
+  onSelectClientDoc?: (docLimpo: string | null) => void;
   onSelectProcesso: (proc: ProcessoItem) => void;
   onOpenDossiePorDoc: (doc: string, razaoFallback?: string) => void;
   onOpenWorkflowModal: (kind: SinncWorkflowModalKind, initialPasta?: PastaVisaItem | null, initialServicoId?: string | null) => void;
@@ -903,6 +1504,11 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
   externalScope,
   metrics,
   processos,
+  portfolioPastas,
+  portfolioAlvaras,
+  portfolioProcessos,
+  selectedClientDoc,
+  onSelectClientDoc,
   onSelectProcesso,
   onOpenDossiePorDoc,
   onOpenWorkflowModal,
@@ -914,19 +1520,44 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
   const [contabilidades, setContabilidades] = useState<ContabilidadeProfile[]>(() =>
     safeReadLocalArray<ContabilidadeProfile>(LS_CONTABILIDADES)
   );
+  const [contribuintes, setContribuintes] = useState<ContribuinteProfile[]>(() => {
+    const local = safeReadLocalArray<ContribuinteProfile>(LS_CONTRIBUINTES);
+    return local.length > 0 ? local : INITIAL_CONTRIBUINTES;
+  });
   const [documentos, setDocumentos] = useState<DocumentoContabilidade[]>(() =>
     safeReadLocalArray<DocumentoContabilidade>(LS_DOCS_CONTAB)
   );
   const [selectedContabId, setSelectedContabId] = useState<string>('');
-  const [subTab, setSubTab] = useState<'carteira' | 'processos' | 'documentos' | 'escritorio'>('carteira');
+  const [subTab, setSubTab] = useState<
+    'geral' | 'individual' | 'carteira' | 'processos' | 'documentos' | 'agenda_carteira' | 'escritorio'
+  >('geral');
+
+  // Filtros Torre de Controle Geral
+  const [filtroBuscaGeral, setFiltroBuscaGeral] = useState('');
+  const [filtroPorte, setFiltroPorte] = useState<'TODOS' | PorteEmpresa>('TODOS');
+  const [filtroRisco, setFiltroRisco] = useState<'TODOS' | 'ALTO' | 'MÉDIO' | 'BAIXO'>('TODOS');
+  const [filtroSemaforo, setFiltroSemaforo] = useState<'TODOS' | 'VIGENTE' | 'VENCENDO' | 'VENCIDO' | 'PENDENTE'>('TODOS');
+  const [filtroAgendaJanela, setFiltroAgendaJanela] = useState<'TODOS' | 'VENCIDOS' | '30D' | '90D'>('TODOS');
+
+  // Controle individual & acesso próprio da empresa
+  const [localIndividualDoc, setLocalIndividualDoc] = useState<string>('');
+  const [liberarAcessoDoc, setLiberarAcessoDoc] = useState<string | null>(null);
+  const [acessoEmail, setAcessoEmail] = useState('');
+  const [acessoSenha, setAcessoSenha] = useState('123456');
+  const [resumoModalDoc, setResumoModalDoc] = useState<string | null>(null);
+  const [metaTick, setMetaTick] = useState(0);
+
+  // Novo vínculo
   const [novoClienteDoc, setNovoClienteDoc] = useState('');
   const [novoClienteRazao, setNovoClienteRazao] = useState('');
+  const [novoClientePorte, setNovoClientePorte] = useState<PorteEmpresa>('ME');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Novo documento contábil
   const [docCnpj, setDocCnpj] = useState('');
   const [docTipo, setDocTipo] = useState('PGRSS');
   const [docArquivo, setDocArquivo] = useState('');
+  const [docValidade, setDocValidade] = useState('');
   const [docObs, setDocObs] = useState('');
 
   // Cadastro de escritório contábil
@@ -945,13 +1576,37 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
         setSelectedContabId((prev) => prev || currentUser?.contabilidade_id || remote[0].id);
       }
     });
+    void fetchContribuintesFromSupabase().then((remoteContrib) => {
+      if (remoteContrib && remoteContrib.length > 0) {
+        setContribuintes(remoteContrib);
+        saveLocalArray(LS_CONTRIBUINTES, remoteContrib);
+      }
+    });
     void fetchDocumentosContabilidadeFromSupabase().then((remoteDocs) => {
       if (remoteDocs && remoteDocs.length > 0) {
         setDocumentos(remoteDocs);
         saveLocalArray(LS_DOCS_CONTAB, remoteDocs);
       }
     });
+    const onMeta = () => setMetaTick((v) => v + 1);
+    window.addEventListener('visa_contab_meta_updated', onMeta);
+    return () => window.removeEventListener('visa_contab_meta_updated', onMeta);
   }, [currentUser?.contabilidade_id]);
+
+  // Se usuário escolher empresa na barra global superior, sincroniza o foco individual
+  useEffect(() => {
+    if (selectedClientDoc) {
+      setLocalIndividualDoc(selectedClientDoc);
+    }
+  }, [selectedClientDoc]);
+
+  useEffect(() => {
+    const activeDoc = selectedClientDoc || localIndividualDoc;
+    if (liberarAcessoDoc && activeDoc && liberarAcessoDoc !== activeDoc) {
+      setLiberarAcessoDoc(null);
+      setAcessoEmail('');
+    }
+  }, [localIndividualDoc, selectedClientDoc, liberarAcessoDoc]);
 
   const activeContab = useMemo(() => {
     if (isExternalContador && externalScope?.contabilidade) {
@@ -968,40 +1623,266 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
     );
   }, [contabilidades, selectedContabId, currentUser?.contabilidade_id, isExternalContador, externalScope?.contabilidade]);
 
+  const allPastasBase = useMemo(
+    () => (portfolioPastas && portfolioPastas.length > 0 ? portfolioPastas : loadAllPastasUnificadas()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [portfolioPastas, metrics.pastasLocais, metaTick]
+  );
+
+  const allAlvarasBase = useMemo(
+    () => (portfolioAlvaras && portfolioAlvaras.length > 0 ? portfolioAlvaras : metrics.alvarasLocais),
+    [portfolioAlvaras, metrics.alvarasLocais]
+  );
+
+  const allProcessosBase = useMemo(
+    () => (portfolioProcessos && portfolioProcessos.length > 0 ? portfolioProcessos : processos),
+    [portfolioProcessos, processos]
+  );
+
   const carteiraDocs = useMemo(() => {
     const rawList = activeContab?.cnpjs_vinculados || [];
     if (isExternalContador || rawList.length > 0) return rawList;
-    // Fallback apenas para visão interna da VISA quando nenhum escritório tem vínculos ainda
     const fromPortal = Array.from(
       new Set(
-        processos
+        allProcessosBase
           .filter((p) => p.origem_solicitacao === 'PORTAL_CONTADOR' && p.cnpj_cpf)
           .map((p) => p.cnpj_cpf)
       )
     );
     return fromPortal;
-  }, [activeContab, processos, isExternalContador]);
+  }, [activeContab, allProcessosBase, isExternalContador]);
 
   const cleanCarteiraSet = useMemo(
     () => new Set(carteiraDocs.map((d) => cleanDoc(d)).filter(Boolean)),
     [carteiraDocs]
   );
 
+  // Enriquece cada empresa da carteira com pasta, alvará, porte, risco, pendências e acesso próprio
+  const portfolioEmpresas = useMemo(() => {
+    const metaMap = loadContabClientesMeta();
+    return carteiraDocs.map((rawDoc) => {
+      const limpo = cleanDoc(rawDoc);
+      const pasta = allPastasBase.find((p) => cleanDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === limpo) || null;
+      const contrib = contribuintes.find((c) => cleanDoc(c.cnpj_cpf) === limpo) || null;
+      const alvaraMaisRecente =
+        allAlvarasBase
+          .filter((a) => cleanDoc(a.cpf_cnpj_limpo || a.cnpj_cpf) === limpo)
+          .sort((a, b) => (b.validade || '').localeCompare(a.validade || ''))[0] || null;
+      const procsEmpresa = allProcessosBase.filter((p) => cleanDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === limpo);
+      const exigenciasAbertas = procsEmpresa.filter(
+        (p) => p.status === 'NOTIFICADO' || p.status === 'PENDENTE DOCS'
+      );
+
+      const razaoSocial = pasta?.razao_social || contrib?.razao_social || 'Empresa da Carteira';
+      const meta = metaMap[limpo];
+      const porte = inferPorteEmpresa(razaoSocial, limpo, meta?.porte || contrib?.porte);
+      const risco = (meta?.risco || pasta?.grau_risco || alvaraMaisRecente?.grau_risco || 'MÉDIO RISCO').toUpperCase();
+      const permissaoContador = meta?.permissaoContador || 'TOTAL';
+
+      const diasValidadeAlvara = alvaraMaisRecente?.validade ? diffDaysFromToday(alvaraMaisRecente.validade) : null;
+      let semaforo: 'VIGENTE' | 'VENCENDO' | 'VENCIDO' | 'PENDENTE' = 'PENDENTE';
+      if (alvaraMaisRecente) {
+        if (alvaraMaisRecente.status === 'VENCIDO' || (diasValidadeAlvara !== null && diasValidadeAlvara < 0)) {
+          semaforo = 'VENCIDO';
+        } else if (diasValidadeAlvara !== null && diasValidadeAlvara <= 30) {
+          semaforo = 'VENCENDO';
+        } else if (alvaraMaisRecente.status === 'ATIVO') {
+          semaforo = 'VIGENTE';
+        }
+      } else if (pasta?.alvara_atualizado === 'SIM') {
+        semaforo = 'VIGENTE';
+      }
+
+      const pastaParaModal: PastaVisaItem = pasta || {
+        id: `temp-cont-${limpo}`,
+        cnpj_cpf: contrib?.cnpj_cpf || formatDoc(limpo) || rawDoc,
+        cpf_cnpj_limpo: limpo,
+        pasta: '',
+        razao_social: razaoSocial !== 'Empresa da Carteira' ? razaoSocial : '',
+        status_rf: 'ATIVA',
+        alvara_atualizado: 'NÃO',
+        setor: 'VIGILÂNCIA SANITÁRIA',
+        telefone: contrib?.telefone || '',
+        email: contrib?.email || '',
+        endereco: contrib?.endereco || '',
+        bairro: contrib?.bairro || 'Centro',
+        cnae_principal: contrib?.cnae_principal || '',
+        grau_risco: risco,
+      };
+
+      return {
+        rawDoc,
+        docFormatado: pasta?.cnpj_cpf || contrib?.cnpj_cpf || formatDoc(limpo) || rawDoc,
+        limpo,
+        razaoSocial,
+        pasta,
+        pastaParaModal,
+        contrib,
+        alvaraMaisRecente,
+        diasValidadeAlvara,
+        semaforo,
+        porte,
+        risco,
+        permissaoContador,
+        empresaTemAcessoProprio: Boolean(contrib),
+        procsEmpresa,
+        exigenciasAbertas,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [carteiraDocs, allPastasBase, contribuintes, allAlvarasBase, allProcessosBase, metaTick]);
+
+  const semaforoContagem = useMemo(() => {
+    const vigentes = portfolioEmpresas.filter((e) => e.semaforo === 'VIGENTE').length;
+    const vencendo = portfolioEmpresas.filter((e) => e.semaforo === 'VENCENDO').length;
+    const vencidos = portfolioEmpresas.filter((e) => e.semaforo === 'VENCIDO').length;
+    const pendentes = portfolioEmpresas.filter((e) => e.semaforo === 'PENDENTE').length;
+    const exigenciasTotal = portfolioEmpresas.reduce((acc, e) => acc + e.exigenciasAbertas.length, 0);
+    return { vigentes, vencendo, vencidos, pendentes, exigenciasTotal };
+  }, [portfolioEmpresas]);
+
+  const empresasFiltradasGeral = useMemo(() => {
+    const q = filtroBuscaGeral.trim().toLowerCase();
+    const qDigits = cleanDoc(filtroBuscaGeral);
+    return portfolioEmpresas.filter((emp) => {
+      if (selectedClientDoc && emp.limpo !== selectedClientDoc && subTab !== 'geral' && subTab !== 'carteira') {
+        return false;
+      }
+      if (filtroPorte !== 'TODOS' && emp.porte !== filtroPorte) return false;
+      if (filtroRisco !== 'TODOS') {
+        if (filtroRisco === 'ALTO' && !emp.risco.includes('ALTO')) return false;
+        if (filtroRisco === 'MÉDIO' && !emp.risco.includes('MÉDIO') && !emp.risco.includes('MEDIO')) return false;
+        if (filtroRisco === 'BAIXO' && !emp.risco.includes('BAIXO')) return false;
+      }
+      if (filtroSemaforo !== 'TODOS' && emp.semaforo !== filtroSemaforo) return false;
+      if (q) {
+        const matchText =
+          emp.razaoSocial.toLowerCase().includes(q) ||
+          emp.docFormatado.toLowerCase().includes(q) ||
+          (emp.pasta && getDisplayPastaNumero(emp.pasta).toLowerCase().includes(q)) ||
+          (qDigits.length >= 3 && emp.limpo.includes(qDigits));
+        if (!matchText) return false;
+      }
+      return true;
+    });
+  }, [portfolioEmpresas, filtroPorte, filtroRisco, filtroSemaforo, filtroBuscaGeral, selectedClientDoc, subTab]);
+
   const processosCarteira = useMemo(() => {
-    if (isExternalContador) {
-      return processos.filter((p) => p.cnpj_cpf && cleanCarteiraSet.has(cleanDoc(p.cnpj_cpf)));
-    }
-    return processos.filter(
-      (p) =>
-        p.origem_solicitacao === 'PORTAL_CONTADOR' ||
-        (p.cnpj_cpf && cleanCarteiraSet.has(cleanDoc(p.cnpj_cpf)))
-    );
-  }, [processos, cleanCarteiraSet, isExternalContador]);
+    const base = selectedClientDoc
+      ? allProcessosBase.filter((p) => cleanDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === selectedClientDoc)
+      : isExternalContador
+      ? allProcessosBase.filter((p) => p.cnpj_cpf && cleanCarteiraSet.has(cleanDoc(p.cnpj_cpf)))
+      : allProcessosBase.filter(
+          (p) =>
+            p.origem_solicitacao === 'PORTAL_CONTADOR' ||
+            (p.cnpj_cpf && cleanCarteiraSet.has(cleanDoc(p.cnpj_cpf)))
+        );
+    return base;
+  }, [allProcessosBase, cleanCarteiraSet, isExternalContador, selectedClientDoc]);
 
   const documentosVisiveis = useMemo(() => {
-    if (!isExternalContador) return documentos;
-    return documentos.filter((d) => cleanCarteiraSet.has(cleanDoc(d.cnpj_empresa)));
-  }, [documentos, isExternalContador, cleanCarteiraSet]);
+    const base = !isExternalContador
+      ? documentos
+      : documentos.filter((d) => cleanCarteiraSet.has(cleanDoc(d.cnpj_empresa)));
+    if (selectedClientDoc) {
+      return base.filter((d) => cleanDoc(d.cnpj_empresa) === selectedClientDoc);
+    }
+    return base;
+  }, [documentos, isExternalContador, cleanCarteiraSet, selectedClientDoc]);
+
+  const individualCleanDoc =
+    selectedClientDoc ||
+    (localIndividualDoc && portfolioEmpresas.some((e) => e.limpo === localIndividualDoc) ? localIndividualDoc : '') ||
+    portfolioEmpresas[0]?.limpo ||
+    '';
+
+  const empresaIndividual = useMemo(
+    () => portfolioEmpresas.find((e) => e.limpo === individualCleanDoc) || null,
+    [portfolioEmpresas, individualCleanDoc]
+  );
+
+  const checklistIndividualItems = useMemo(() => {
+    if (!empresaIndividual) return [];
+    return getChecklistTemplateByPorte(empresaIndividual.porte, empresaIndividual.risco);
+  }, [empresaIndividual]);
+
+  const checklistIndividualState = useMemo(() => {
+    if (!empresaIndividual) return {};
+    return loadContabChecklistState(empresaIndividual.limpo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [empresaIndividual, metaTick]);
+
+  const agendaVencimentos = useMemo(() => {
+    type AgendaItem = {
+      id: string;
+      tipo: 'ALVARÁ' | 'DOCUMENTO' | 'EXIGÊNCIA';
+      empresa: string;
+      docFormatado: string;
+      docLimpo: string;
+      titulo: string;
+      dataRef: string;
+      dias: number | null;
+      pastaParaModal: PastaVisaItem;
+      proc?: ProcessoItem;
+    };
+    const items: AgendaItem[] = [];
+    for (const emp of portfolioEmpresas) {
+      if (selectedClientDoc && emp.limpo !== selectedClientDoc) continue;
+      if (emp.alvaraMaisRecente?.validade) {
+        items.push({
+          id: `ag-alv-${emp.limpo}`,
+          tipo: 'ALVARÁ',
+          empresa: emp.razaoSocial,
+          docFormatado: emp.docFormatado,
+          docLimpo: emp.limpo,
+          titulo: `Alvará ${emp.alvaraMaisRecente.numero_alvara} (${emp.alvaraMaisRecente.status})`,
+          dataRef: emp.alvaraMaisRecente.validade,
+          dias: emp.diasValidadeAlvara,
+          pastaParaModal: emp.pastaParaModal,
+        });
+      }
+      for (const p of emp.exigenciasAbertas) {
+        const dt = p.prazo_vistoria || p.venc_1doc || '';
+        items.push({
+          id: `ag-proc-${p.id}`,
+          tipo: 'EXIGÊNCIA',
+          empresa: emp.razaoSocial,
+          docFormatado: emp.docFormatado,
+          docLimpo: emp.limpo,
+          titulo: `Proc. ${p.num_processo} — ${p.assunto}`,
+          dataRef: dt,
+          dias: dt ? diffDaysFromToday(dt) : null,
+          pastaParaModal: emp.pastaParaModal,
+          proc: p,
+        });
+      }
+    }
+    for (const d of documentosVisiveis) {
+      if (!d.validade) continue;
+      const limpo = cleanDoc(d.cnpj_empresa);
+      const emp = portfolioEmpresas.find((e) => e.limpo === limpo);
+      if (!emp) continue;
+      items.push({
+        id: `ag-doc-${d.id}`,
+        tipo: 'DOCUMENTO',
+        empresa: emp.razaoSocial,
+        docFormatado: emp.docFormatado,
+        docLimpo: emp.limpo,
+        titulo: `${d.tipo_documento} (${d.nome_arquivo})`,
+        dataRef: d.validade,
+        dias: diffDaysFromToday(d.validade),
+        pastaParaModal: emp.pastaParaModal,
+      });
+    }
+    return items
+      .filter((it) => {
+        if (filtroAgendaJanela === 'VENCIDOS') return it.dias !== null && it.dias < 0;
+        if (filtroAgendaJanela === '30D') return it.dias !== null && it.dias <= 30;
+        if (filtroAgendaJanela === '90D') return it.dias !== null && it.dias <= 90;
+        return true;
+      })
+      .sort((a, b) => (a.dias ?? 9999) - (b.dias ?? 9999));
+  }, [portfolioEmpresas, documentosVisiveis, filtroAgendaJanela, selectedClientDoc]);
 
   const rowPad = compactDensity ? 'py-2 px-3' : 'py-2.5 px-3.5';
 
@@ -1012,16 +1893,33 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
       return;
     }
     const limpo = cleanDoc(novoClienteDoc);
+    let razaoDetectada = novoClienteRazao.trim();
+    if (!razaoDetectada && limpo.length === 14) {
+      try {
+        const rf = await fetchCnpj(limpo);
+        if (rf?.razao) razaoDetectada = rf.razao;
+      } catch {
+        // ignore RF lookup failures
+      }
+    }
+
     let pastaExistente: PastaVisaItem | null =
       loadAllPastasUnificadas().find((p) => cleanDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === limpo) || null;
 
     if (!isExternalContador) {
       const { pasta } = await obterOuCriarPastaPorCpfCnpj(novoClienteDoc, {
-        razao_social: novoClienteRazao || undefined,
+        razao_social: razaoDetectada || undefined,
         criado_por: activeContab?.responsavel || currentUser?.nome_completo || 'Portal do Contador',
       });
       pastaExistente = pasta;
     }
+
+    saveContabClienteMeta({
+      docLimpo: limpo,
+      porte: novoClientePorte,
+      risco: pastaExistente?.grau_risco || 'MÉDIO RISCO',
+      permissaoContador: 'TOTAL',
+    });
 
     const docFormatado = formatDoc(novoClienteDoc);
     if (activeContab) {
@@ -1040,23 +1938,62 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
     setNovoClienteRazao('');
     setFeedback(
       pastaExistente
-        ? `Empresa vinculada à carteira e associada à Pasta VISA ${getDisplayPastaNumero(pastaExistente)}.`
-        : 'Empresa vinculada à sua carteira. A abertura da Pasta VISA é realizada por um servidor após o envio de solicitação.'
+        ? `Empresa (${novoClientePorte}) vinculada à carteira e associada à Pasta VISA ${getDisplayPastaNumero(pastaExistente)}.`
+        : `Empresa (${novoClientePorte}) vinculada à carteira. A Pasta VISA será aberta por um servidor após envio de solicitação.`
+    );
+  };
+
+  const handleLiberarAcessoEmpresa = async (e: React.FormEvent, targetLimpo?: string) => {
+    e.preventDefault();
+    const docKey = targetLimpo || liberarAcessoDoc;
+    if (!docKey) return;
+    const emp = portfolioEmpresas.find((item) => item.limpo === docKey);
+    if (!emp || !acessoEmail.trim()) return;
+    const novoContrib: ContribuinteProfile = {
+      id: emp.contrib?.id || `contrib-${emp.limpo}`,
+      tipo_pessoa: emp.limpo.length === 14 ? 'PJ' : 'PF',
+      categoria: 'EMPRESARIO',
+      cnpj_cpf: emp.docFormatado,
+      razao_social: emp.razaoSocial,
+      nome_fantasia: emp.razaoSocial,
+      porte: emp.porte,
+      email: acessoEmail.trim().toLowerCase(),
+      telefone: emp.pasta?.telefone || emp.contrib?.telefone || '',
+      endereco: emp.pasta?.endereco || emp.contrib?.endereco || '',
+      bairro: emp.pasta?.bairro || emp.contrib?.bairro || 'Centro',
+      cnae_principal: emp.pasta?.cnae_principal || emp.contrib?.cnae_principal || '',
+      senha: acessoSenha.trim() || '123456',
+      data_cadastro: new Date().toISOString().slice(0, 10),
+    };
+    const nextContrib = [novoContrib, ...contribuintes.filter((c) => cleanDoc(c.cnpj_cpf) !== emp.limpo)];
+    setContribuintes(nextContrib);
+    saveLocalArray(LS_CONTRIBUINTES, nextContrib);
+    await saveContribuinteToSupabase(novoContrib);
+    window.dispatchEvent(new Event('visa_contribuintes_updated'));
+    onRefreshState();
+    setLiberarAcessoDoc(null);
+    setAcessoEmail('');
+    setFeedback(
+      `Acesso próprio liberado para ${emp.razaoSocial} (${emp.docFormatado}) com o e-mail ${novoContrib.email}.`
     );
   };
 
   const handleEnviarDocumento = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!docCnpj.trim() || !docArquivo.trim()) {
+    const cnpjAlvo = docCnpj.trim() || (isExternalContador ? empresaIndividual?.docFormatado || '' : '');
+    if (!cnpjAlvo || !docArquivo.trim()) {
       setFeedback('Selecione a empresa e informe o arquivo/protocolo do documento.');
       return;
     }
     const novoDoc: DocumentoContabilidade = {
       id: `doc-cont-${Date.now()}`,
-      cnpj_empresa: formatDoc(docCnpj),
+      cnpj_empresa: formatDoc(cnpjAlvo),
       tipo_documento: docTipo,
       nome_arquivo: docArquivo.trim(),
       data_envio: new Date().toISOString().slice(0, 10),
+      validade: docValidade || undefined,
+      enviado_por: `Contabilidade (${activeContab?.nome_fantasia || activeContab?.razao_social || currentUser?.nome_completo || 'Contador'})`,
+      origem_perfil: isExternalContador ? 'CONTABILIDADE' : 'SERVIDOR',
       status: 'ANALISE',
       observacao: docObs.trim(),
     };
@@ -1068,8 +2005,23 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
       contabilidade_id: activeContab?.id,
     });
     setDocArquivo('');
+    setDocValidade('');
     setDocObs('');
     setFeedback(`Documento ${docTipo} registrado para o CNPJ ${novoDoc.cnpj_empresa}.`);
+  };
+
+  const handleBaixarResumoHtml = (emp: typeof portfolioEmpresas[number]) => {
+    const docsEmp = documentos.filter((d) => cleanDoc(d.cnpj_empresa) === emp.limpo);
+    const ckState = loadContabChecklistState(emp.limpo);
+    const ckItems = getChecklistTemplateByPorte(emp.porte, emp.risco);
+    const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Resumo Sanitário - ${emp.razaoSocial}</title><style>body{font-family:system-ui,-apple-system,sans-serif;color:#1e293b;margin:32px;line-height:1.45}h1{font-size:18px;margin:0 0 4px}h2{font-size:13px;margin:18px 0 8px;border-bottom:1px solid #cbd5e1;padding-bottom:4px;color:#285277}.meta{font-size:12px;color:#475569}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}th,td{border:1px solid #e2e8f0;padding:6px 8px;text-align:left}th{background:#f8fafc}</style></head><body><h1>Resumo de Regularidade Sanitária — VISA Balneário Camboriú</h1><div class="meta">Empresa: <strong>${emp.razaoSocial}</strong> · CNPJ/CPF: ${emp.docFormatado} · Porte: ${emp.porte} · Risco: ${emp.risco}</div><div class="meta">Pasta VISA: ${emp.pasta ? getDisplayPastaNumero(emp.pasta) : 'Aguardando abertura'} · Alvará: ${emp.alvaraMaisRecente ? `${emp.alvaraMaisRecente.numero_alvara} (${emp.alvaraMaisRecente.status} · Validade ${formatShortBrDate(emp.alvaraMaisRecente.validade)})` : 'Sem alvará vigente'}</div><h2>Checklist Sanitário por Porte (${emp.porte})</h2><table><thead><tr><th>Item</th><th>Exigência</th><th>Status</th></tr></thead><tbody>${ckItems.map((c) => `<tr><td>${c.titulo}</td><td>${c.categoria}</td><td>${ckState[c.id] || 'PENDENTE'}</td></tr>`).join('')}</tbody></table><h2>Processos e Exigências (${emp.procsEmpresa.length})</h2><table><thead><tr><th>Protocolo</th><th>Assunto</th><th>Situação</th><th>Prazo</th></tr></thead><tbody>${emp.procsEmpresa.length === 0 ? '<tr><td colspan="4">Nenhum processo registrado.</td></tr>' : emp.procsEmpresa.map((p) => `<tr><td>${p.num_processo}</td><td>${p.assunto}</td><td>${p.status}</td><td>${formatShortBrDate(p.prazo_vistoria || p.validade)}</td></tr>`).join('')}</tbody></table><h2>Documentos no Cofre (${docsEmp.length})</h2><table><thead><tr><th>Documento</th><th>Arquivo</th><th>Validade</th><th>Enviado por</th></tr></thead><tbody>${docsEmp.length === 0 ? '<tr><td colspan="4">Nenhum documento anexado.</td></tr>' : docsEmp.map((d) => `<tr><td>${d.tipo_documento}</td><td>${d.nome_arquivo}</td><td>${d.validade ? formatShortBrDate(d.validade) : '—'}</td><td>${d.enviado_por || '—'}</td></tr>`).join('')}</tbody></table><p style="font-size:11px;color:#64748b;margin-top:20px">Gerado em ${new Date().toLocaleDateString('pt-BR')} por ${activeContab?.razao_social || 'Portal VISA-BC'}.</p></body></html>`;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `resumo_visa_${emp.limpo}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleSalvarEscritorio = async (e: React.FormEvent) => {
@@ -1105,6 +2057,10 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
     setFeedback(`Escritório ${novoEsc.razao_social} cadastrado.`);
   };
 
+  const empresaResumoModal = resumoModalDoc
+    ? portfolioEmpresas.find((e) => e.limpo === resumoModalDoc) || null
+    : null;
+
   return (
     <div className="space-y-5 text-left">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/80">
@@ -1114,14 +2070,20 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             {isExternalContador
-              ? 'Gestão multi-CNPJ da carteira contábil, protocolos de serviços e envio de documentos sanitários'
-              : 'Gestão multi-CNPJ com resolução automática da Pasta VISA de 6 dígitos, protocolos e envio de documentos sanitários'}
+              ? 'Controle geral da carteira, gestão individual por porte da empresa, cofre de validades e acesso compartilhado'
+              : 'Gestão multi-CNPJ com resolução automática da Pasta VISA de 6 dígitos, controle por porte e envio de documentos sanitários'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => onOpenWorkflowModal('nova_demanda', null, 'alvara_inicial')}
+            onClick={() =>
+              onOpenWorkflowModal(
+                'nova_demanda',
+                empresaIndividual?.pastaParaModal || null,
+                'alvara_inicial'
+              )
+            }
             className="px-3 py-1.5 rounded-md bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -1141,8 +2103,11 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
       </div>
 
       {feedback && (
-        <div className="px-3.5 py-2.5 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800">
-          {feedback}
+        <div className="px-3.5 py-2.5 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-medium text-emerald-800 flex items-center justify-between gap-2">
+          <span>{feedback}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="text-emerald-700 hover:underline text-[11px] cursor-pointer">
+            Fechar
+          </button>
         </div>
       )}
 
@@ -1179,9 +2144,12 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
 
         <div className="flex items-center gap-1 p-1 bg-[#f4f6f9] border border-slate-200 rounded-md overflow-x-auto">
           {[
-            { id: 'carteira', label: `Carteira de Clientes (${carteiraDocs.length})` },
+            { id: 'geral', label: `Torre de Controle (${portfolioEmpresas.length})` },
+            { id: 'individual', label: 'Controle Individual & Porte' },
+            { id: 'carteira', label: `Carteira & Acessos (${carteiraDocs.length})` },
+            { id: 'documentos', label: `Cofre Documental (${documentosVisiveis.length})` },
+            { id: 'agenda_carteira', label: `Agenda (${agendaVencimentos.length})` },
             { id: 'processos', label: `Processos (${processosCarteira.length})` },
-            { id: 'documentos', label: `Documentos (${documentosVisiveis.length})` },
             ...(!isExternalContador ? [{ id: 'escritorio', label: '+ Novo Escritório' }] : []),
           ].map((t) => (
             <button
@@ -1200,10 +2168,529 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
         </div>
       </div>
 
+      {/* ABA 1: TORRE DE CONTROLE GERAL */}
+      {subTab === 'geral' && (
+        <div className="space-y-4">
+          {/* Semáforo clicável */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            {[
+              { id: 'TODOS' as const, label: 'Total da Carteira', val: portfolioEmpresas.length, tone: 'bg-[#f4f6f9] border-slate-200 text-slate-800' },
+              { id: 'VIGENTE' as const, label: 'Alvarás Vigentes', val: semaforoContagem.vigentes, tone: 'bg-emerald-50/70 border-emerald-200 text-emerald-800' },
+              { id: 'VENCENDO' as const, label: 'Vencendo ≤ 30d', val: semaforoContagem.vencendo, tone: 'bg-amber-50/80 border-amber-200 text-amber-800' },
+              { id: 'VENCIDO' as const, label: 'Alvarás Vencidos', val: semaforoContagem.vencidos, tone: 'bg-[#f6ecef] border-[#e4cdd2] text-[#a13c46]' },
+              { id: 'PENDENTE' as const, label: 'Sem Alvará / Triagem', val: semaforoContagem.pendentes, tone: 'bg-slate-50 border-slate-200 text-slate-700' },
+            ].map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => setFiltroSemaforo(card.id)}
+                className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${card.tone} ${
+                  filtroSemaforo === card.id ? 'ring-1 ring-[#3b6d96]' : ''
+                }`}
+              >
+                <div className="text-[11px] font-medium opacity-85">{card.label}</div>
+                <div className="text-xl font-semibold tabular-nums mt-1">{card.val}</div>
+              </button>
+            ))}
+          </div>
+
+          {/* Filtros por Porte, Risco e Busca */}
+          <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center gap-2.5 text-xs">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={filtroBuscaGeral}
+                onChange={(e) => setFiltroBuscaGeral(e.target.value)}
+                placeholder="Buscar empresa por CNPJ, Razão Social ou Pasta..."
+                className="w-full !pl-8 !py-1.5 !px-2.5 !text-xs rounded border border-slate-300"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={filtroPorte}
+                onChange={(e) => setFiltroPorte(e.target.value as any)}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+              >
+                <option value="TODOS">Porte: Todos</option>
+                <option value="MEI">Porte: MEI</option>
+                <option value="ME">Porte: ME</option>
+                <option value="EPP">Porte: EPP</option>
+                <option value="DEMAIS">Porte: Demais Portes</option>
+              </select>
+              <select
+                value={filtroRisco}
+                onChange={(e) => setFiltroRisco(e.target.value as any)}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+              >
+                <option value="TODOS">Risco: Todos</option>
+                <option value="ALTO">Alto Risco</option>
+                <option value="MÉDIO">Médio Risco</option>
+                <option value="BAIXO">Baixo Risco</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Alerta de exigências abertas na carteira */}
+          {semaforoContagem.exigenciasTotal > 0 && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-1.5 text-xs">
+              <div className="font-semibold text-amber-900 flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>Exigências &amp; Notificações em Aberto na Carteira ({semaforoContagem.exigenciasTotal})</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {portfolioEmpresas.flatMap((emp) =>
+                  emp.exigenciasAbertas.map((proc) => (
+                    <button
+                      key={proc.id}
+                      type="button"
+                      onClick={() => onSelectProcesso(proc)}
+                      className="px-2.5 py-1 rounded bg-white border border-amber-200 hover:border-amber-400 text-[11px] text-slate-800 cursor-pointer"
+                    >
+                      <span className="font-mono font-semibold text-[#285277]">{proc.num_processo}</span> · {emp.razaoSocial} ({proc.status})
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tabela consolidada */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#f4f6f9] border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-3.5">Pasta</th>
+                    <th className="py-2.5 px-3.5">Empresa / CNPJ</th>
+                    <th className="py-2.5 px-3.5">Porte</th>
+                    <th className="py-2.5 px-3.5">Risco</th>
+                    <th className="py-2.5 px-3.5">Alvará &amp; Validade</th>
+                    <th className="py-2.5 px-3.5">Acesso Empresa</th>
+                    <th className="py-2.5 px-3.5 text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/80 text-xs">
+                  {empresasFiltradasGeral.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        Nenhuma empresa encontrada para os filtros selecionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    empresasFiltradasGeral.map((emp) => {
+                      const isFocused = selectedClientDoc === emp.limpo;
+                      return (
+                        <tr
+                          key={emp.limpo}
+                          className={`transition-colors ${isFocused ? 'bg-[#eef5fb]' : 'hover:bg-[#f8fafc]'}`}
+                        >
+                          <td className={`${rowPad} font-mono font-semibold text-[#285277] whitespace-nowrap`}>
+                            {emp.pasta ? getDisplayPastaNumero(emp.pasta) : 'Em triagem'}
+                          </td>
+                          <td className={`${rowPad} min-w-[200px]`}>
+                            <div className="font-medium text-slate-800">{emp.razaoSocial}</div>
+                            <div className="text-[11px] font-mono text-slate-500">{emp.docFormatado}</div>
+                          </td>
+                          <td className={`${rowPad} whitespace-nowrap`}>
+                            <select
+                              value={emp.porte}
+                              onChange={(e) =>
+                                saveContabClienteMeta({
+                                  docLimpo: emp.limpo,
+                                  porte: e.target.value as PorteEmpresa,
+                                })
+                              }
+                              className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#285277]"
+                            >
+                              <option value="MEI">MEI</option>
+                              <option value="ME">ME</option>
+                              <option value="EPP">EPP</option>
+                              <option value="DEMAIS">DEMAIS</option>
+                            </select>
+                          </td>
+                          <td className={`${rowPad} text-[11px] font-medium text-slate-700 whitespace-nowrap`}>
+                            {emp.risco}
+                          </td>
+                          <td className={`${rowPad} whitespace-nowrap`}>
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                emp.semaforo === 'VIGENTE'
+                                  ? 'text-emerald-700'
+                                  : emp.semaforo === 'VENCENDO'
+                                  ? 'text-amber-700'
+                                  : emp.semaforo === 'VENCIDO'
+                                  ? 'text-[#a13c46]'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {emp.semaforo === 'VIGENTE'
+                                ? 'Vigente'
+                                : emp.semaforo === 'VENCENDO'
+                                ? `Vence em ${emp.diasValidadeAlvara}d`
+                                : emp.semaforo === 'VENCIDO'
+                                ? 'Vencido'
+                                : 'Sem Alvará'}
+                            </span>
+                            {emp.alvaraMaisRecente?.validade && (
+                              <div className="text-[10.5px] font-mono text-slate-500">
+                                {formatShortBrDate(emp.alvaraMaisRecente.validade)}
+                              </div>
+                            )}
+                          </td>
+                          <td className={`${rowPad} whitespace-nowrap text-[11px]`}>
+                            {emp.empresaTemAcessoProprio ? (
+                              <span className="text-emerald-700 font-medium">Conta ativa</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLiberarAcessoDoc(emp.limpo);
+                                  setAcessoEmail(emp.pasta?.email || '');
+                                  setSubTab('individual');
+                                  setLocalIndividualDoc(emp.limpo);
+                                }}
+                                className="text-[#3b6d96] hover:underline font-medium cursor-pointer"
+                              >
+                                Liberar acesso
+                              </button>
+                            )}
+                          </td>
+                          <td className={`${rowPad} text-right space-x-2 whitespace-nowrap`}>
+                            {onSelectClientDoc && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectClientDoc(isFocused ? null : emp.limpo);
+                                }}
+                                className="text-[#285277] font-semibold hover:underline cursor-pointer"
+                              >
+                                {isFocused ? 'Sair do foco' : 'Focar'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLocalIndividualDoc(emp.limpo);
+                                if (onSelectClientDoc) onSelectClientDoc(emp.limpo);
+                                setSubTab('individual');
+                              }}
+                              className="text-slate-700 font-medium hover:underline cursor-pointer"
+                            >
+                              Controle
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenWorkflowModal(
+                                  'nova_demanda',
+                                  emp.pastaParaModal,
+                                  emp.semaforo === 'VENCIDO' || emp.semaforo === 'VENCENDO'
+                                    ? 'renovacao_alvara'
+                                    : 'alvara_inicial'
+                                )
+                              }
+                              className="text-emerald-700 font-medium hover:underline cursor-pointer"
+                            >
+                              + Solicitar
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ABA 2: CONTROLE INDIVIDUAL POR PORTE + RESUMO DO CLIENTE */}
+      {subTab === 'individual' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <span className="font-semibold text-slate-700 whitespace-nowrap">Empresa selecionada:</span>
+              <select
+                value={individualCleanDoc}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setLocalIndividualDoc(v);
+                  if (onSelectClientDoc) onSelectClientDoc(v || null);
+                }}
+                className="rounded border border-slate-300 bg-[#f8fafc] px-2.5 py-1.5 text-xs font-medium text-slate-900 max-w-md w-full"
+              >
+                {portfolioEmpresas.length === 0 ? (
+                  <option value="">Nenhuma empresa vinculada</option>
+                ) : (
+                  portfolioEmpresas.map((emp) => (
+                    <option key={emp.limpo} value={emp.limpo}>
+                      {emp.docFormatado} — {emp.razaoSocial} ({emp.porte})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            {empresaIndividual && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setResumoModalDoc(empresaIndividual.limpo)}
+                  className="px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Gerar Resumo do Cliente</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenWorkflowModal('nova_demanda', empresaIndividual.pastaParaModal, 'alvara_inicial')
+                  }
+                  className="px-2.5 py-1.5 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-[11px] font-medium cursor-pointer"
+                >
+                  + Solicitar Serviço
+                </button>
+              </div>
+            )}
+          </div>
+
+          {!empresaIndividual ? (
+            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-400">
+              Vincule uma empresa na aba Carteira &amp; Acessos para visualizar o controle individual.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Cartão da Empresa + Porte + Acesso Próprio */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-4 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">{empresaIndividual.razaoSocial}</h3>
+                      <p className="text-[11px] font-mono text-slate-500">
+                        {empresaIndividual.docFormatado} · Pasta VISA{' '}
+                        {empresaIndividual.pasta ? getDisplayPastaNumero(empresaIndividual.pasta) : 'Aguardando abertura'}
+                      </p>
+                    </div>
+                    {(empresaIndividual.pasta || !isExternalContador) && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenDossiePorDoc(empresaIndividual.docFormatado, empresaIndividual.razaoSocial)}
+                        className="px-2.5 py-1 rounded border border-slate-300 text-[#285277] text-[11px] font-medium hover:bg-slate-50 cursor-pointer"
+                      >
+                        Dossiê 360°
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100">
+                    <div>
+                      <label className="block text-[10.5px] text-slate-500 mb-0.5">Porte</label>
+                      <select
+                        value={empresaIndividual.porte}
+                        onChange={(e) =>
+                          saveContabClienteMeta({
+                            docLimpo: empresaIndividual.limpo,
+                            porte: e.target.value as PorteEmpresa,
+                          })
+                        }
+                        className="w-full rounded border border-slate-300 bg-[#f8fafc] px-2 py-1 text-xs font-semibold text-[#285277]"
+                      >
+                        <option value="MEI">MEI</option>
+                        <option value="ME">ME</option>
+                        <option value="EPP">EPP</option>
+                        <option value="DEMAIS">DEMAIS</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] text-slate-500 mb-0.5">Risco Sanitário</label>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200 font-medium text-slate-700 truncate">
+                        {empresaIndividual.risco}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] text-slate-500 mb-0.5">Alvará</label>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200 font-medium text-slate-800 truncate">
+                        {empresaIndividual.alvaraMaisRecente
+                          ? `${empresaIndividual.alvaraMaisRecente.status}`
+                          : empresaIndividual.pasta?.alvara_atualizado || 'Sem Alvará'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] text-slate-500 mb-0.5">Permissão Escritório</label>
+                      <select
+                        value={empresaIndividual.permissaoContador}
+                        onChange={(e) =>
+                          saveContabClienteMeta({
+                            docLimpo: empresaIndividual.limpo,
+                            porte: empresaIndividual.porte,
+                            permissaoContador: e.target.value as 'TOTAL' | 'CONSULTA',
+                          })
+                        }
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700"
+                      >
+                        <option value="TOTAL">Acesso Total</option>
+                        <option value="CONSULTA">Somente Consulta</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Acesso Direto da Empresa */}
+                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                      <UserCheck className="w-4 h-4 text-[#3b6d96]" />
+                      <span>Acesso Direto da Própria Empresa</span>
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        empresaIndividual.empresaTemAcessoProprio ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {empresaIndividual.empresaTemAcessoProprio ? 'Conta Ativa' : 'Sem Conta Própria'}
+                    </span>
+                  </div>
+                  {empresaIndividual.empresaTemAcessoProprio && liberarAcessoDoc !== empresaIndividual.limpo ? (
+                    <div className="space-y-2 text-[11.5px] text-slate-600">
+                      <p>
+                        Esta empresa já possui login próprio pelo e-mail{' '}
+                        <strong className="text-slate-800">{empresaIndividual.contrib?.email}</strong> ou CNPJ{' '}
+                        <strong className="font-mono">{empresaIndividual.docFormatado}</strong>, compartilhando os mesmos processos e cofre de documentos.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLiberarAcessoDoc(empresaIndividual.limpo);
+                          setAcessoEmail(empresaIndividual.contrib?.email || '');
+                        }}
+                        className="text-[#3b6d96] hover:underline font-medium cursor-pointer"
+                      >
+                        Atualizar e-mail / senha de acesso da empresa
+                      </button>
+                    </div>
+                  ) : (
+                    <form onSubmit={(e) => void handleLiberarAcessoEmpresa(e, empresaIndividual.limpo)} className="space-y-2">
+                      <p className="text-[11px] text-slate-500">
+                        Libere o acesso para que o empresário também entre na própria conta e acompanhe processos e documentos junto com a contabilidade.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="email"
+                          required
+                          value={acessoEmail}
+                          onChange={(e) => {
+                            if (liberarAcessoDoc !== empresaIndividual.limpo) {
+                              setLiberarAcessoDoc(empresaIndividual.limpo);
+                            }
+                            setAcessoEmail(e.target.value);
+                          }}
+                          placeholder="E-mail da empresa *"
+                          className="rounded border border-slate-300 px-2.5 py-1 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={acessoSenha}
+                          onChange={(e) => setAcessoSenha(e.target.value)}
+                          placeholder="Senha inicial"
+                          className="rounded border border-slate-300 px-2.5 py-1 text-xs font-mono"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="px-3 py-1 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        {empresaIndividual.empresaTemAcessoProprio ? 'Atualizar Acesso da Empresa' : 'Liberar Acesso Próprio da Empresa'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+
+              {/* Checklist Sanitário Adaptado ao Porte */}
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 bg-[#f4f6f9] border-b border-slate-200 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-800">
+                    Checklist Sanitário Individual — Porte {empresaIndividual.porte} ({empresaIndividual.risco})
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {checklistIndividualItems.filter((i) => checklistIndividualState[i.id] === 'EM_DIA').length} de{' '}
+                    {checklistIndividualItems.length} item(ns) em dia
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-200/80 text-xs">
+                  {checklistIndividualItems.map((item) => {
+                    const st = checklistIndividualState[item.id] || 'PENDENTE';
+                    return (
+                      <div key={item.id} className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-800">
+                            {item.titulo}{' '}
+                            <span className="text-[10px] font-semibold text-slate-500 uppercase ml-1">
+                              ({item.categoria})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">{item.descricao}</div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <select
+                            value={st}
+                            onChange={(e) =>
+                              saveContabChecklistItemStatus(
+                                empresaIndividual.limpo,
+                                item.id,
+                                e.target.value as ChecklistStatusValue
+                              )
+                            }
+                            className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                              st === 'EM_DIA'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : st === 'NAO_APLICAVEL'
+                                ? 'border-slate-200 bg-slate-100 text-slate-500'
+                                : 'border-amber-200 bg-amber-50 text-amber-800'
+                            }`}
+                          >
+                            <option value="PENDENTE">Pendente</option>
+                            <option value="EM_DIA">Em Dia</option>
+                            <option value="NAO_APLICAVEL">Não Aplicável</option>
+                          </select>
+                          {item.servicoSugerido && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenWorkflowModal('nova_demanda', empresaIndividual.pastaParaModal, item.servicoSugerido)
+                              }
+                              className="px-2.5 py-1 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-[11px] font-medium cursor-pointer"
+                            >
+                              Solicitar
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDocCnpj(empresaIndividual.docFormatado);
+                              setSubTab('documentos');
+                            }}
+                            className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium cursor-pointer"
+                          >
+                            Anexar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ABA 3: CARTEIRA & VÍNCULOS */}
       {subTab === 'carteira' && (
         <div className="space-y-4">
-          <form onSubmit={handleVincularEmpresa} className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-end gap-3 text-xs">
-            <div className="flex-1">
+          <form onSubmit={handleVincularEmpresa} className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs">
+            <div className="sm:col-span-4">
               <label className="block text-[11px] font-medium text-slate-600 mb-1">Vincular CNPJ/CPF à carteira *</label>
               <input
                 type="text"
@@ -1213,7 +2700,7 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
                 className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono"
               />
             </div>
-            <div className="flex-1">
+            <div className="sm:col-span-4">
               <label className="block text-[11px] font-medium text-slate-600 mb-1">Razão Social (opcional se CNPJ novo)</label>
               <input
                 type="text"
@@ -1223,12 +2710,27 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
                 className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
               />
             </div>
-            <button
-              type="submit"
-              className="px-3.5 py-1.5 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-            >
-              {isExternalContador ? 'Vincular CNPJ à Carteira' : 'Vincular & Resolver Pasta'}
-            </button>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">Porte</label>
+              <select
+                value={novoClientePorte}
+                onChange={(e) => setNovoClientePorte(e.target.value as PorteEmpresa)}
+                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs bg-white"
+              >
+                <option value="MEI">MEI</option>
+                <option value="ME">ME</option>
+                <option value="EPP">EPP</option>
+                <option value="DEMAIS">DEMAIS</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                className="w-full px-3 py-1.5 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                {isExternalContador ? 'Vincular CNPJ' : 'Vincular & Pasta'}
+              </button>
+            </div>
           </form>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -1238,62 +2740,81 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
                   <th className="py-2.5 px-3.5">Pasta VISA</th>
                   <th className="py-2.5 px-3.5">CNPJ / CPF</th>
                   <th className="py-2.5 px-3.5">Empresa / Cliente</th>
-                  <th className="py-2.5 px-3.5">Alvará</th>
+                  <th className="py-2.5 px-3.5">Porte / Permissão</th>
                   <th className="py-2.5 px-3.5 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 text-xs">
-                {carteiraDocs.length === 0 ? (
+                {portfolioEmpresas.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-8 text-center text-slate-400">
                       Nenhuma empresa vinculada a este escritório ainda.
                     </td>
                   </tr>
                 ) : (
-                  carteiraDocs.map((doc) => {
-                    const limpo = cleanDoc(doc);
-                    const pasta = metrics.pastasLocais.find((p) => cleanDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === limpo);
-                    return (
-                      <tr key={doc} className="hover:bg-[#f8fafc] transition-colors">
-                        <td className={`${rowPad} font-mono font-semibold text-[#285277]`}>
-                          {pasta ? getDisplayPastaNumero(pasta) : 'Aguardando VISA'}
-                        </td>
-                        <td className={`${rowPad} font-mono text-slate-600 tabular-nums`}>{doc}</td>
-                        <td className={`${rowPad} font-medium text-slate-800`}>
-                          {pasta?.razao_social || 'Empresa da Carteira'}
-                        </td>
-                        <td className={`${rowPad} text-slate-600`}>{pasta?.alvara_atualizado || '—'}</td>
-                        <td className={`${rowPad} text-right space-x-2 whitespace-nowrap`}>
-                          {(pasta || !isExternalContador) && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenDossiePorDoc(doc, pasta?.razao_social)}
-                              className="text-[#3b6d96] font-medium hover:underline cursor-pointer"
-                            >
-                              Dossiê 360°
-                            </button>
-                          )}
+                  portfolioEmpresas.map((emp) => (
+                    <tr key={emp.limpo} className="hover:bg-[#f8fafc] transition-colors">
+                      <td className={`${rowPad} font-mono font-semibold text-[#285277]`}>
+                        {emp.pasta ? getDisplayPastaNumero(emp.pasta) : 'Aguardando VISA'}
+                      </td>
+                      <td className={`${rowPad} font-mono text-slate-600 tabular-nums`}>{emp.docFormatado}</td>
+                      <td className={`${rowPad} font-medium text-slate-800`}>
+                        <div>{emp.razaoSocial}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {emp.empresaTemAcessoProprio ? `Conta própria ativa (${emp.contrib?.email})` : 'Somente via contabilidade'}
+                        </div>
+                      </td>
+                      <td className={`${rowPad} text-slate-600`}>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold text-[#285277]">{emp.porte}</span>
+                          <span>·</span>
+                          <select
+                            value={emp.permissaoContador}
+                            onChange={(e) =>
+                              saveContabClienteMeta({
+                                docLimpo: emp.limpo,
+                                porte: emp.porte,
+                                permissaoContador: e.target.value as 'TOTAL' | 'CONSULTA',
+                              })
+                            }
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px]"
+                          >
+                            <option value="TOTAL">Acesso Total</option>
+                            <option value="CONSULTA">Somente Consulta</option>
+                          </select>
+                        </div>
+                      </td>
+                      <td className={`${rowPad} text-right space-x-2 whitespace-nowrap`}>
+                        {(emp.pasta || !isExternalContador) && (
                           <button
                             type="button"
-                            onClick={() => onOpenWorkflowModal('nova_demanda', pasta || null, 'alvara_inicial')}
-                            className="text-emerald-700 font-medium hover:underline cursor-pointer"
+                            onClick={() => onOpenDossiePorDoc(emp.docFormatado, emp.razaoSocial)}
+                            className="text-[#3b6d96] font-medium hover:underline cursor-pointer"
                           >
-                            {isExternalContador ? '+ Nova Solicitação' : '+ Demanda'}
+                            Dossiê 360°
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDocCnpj(doc);
-                              setSubTab('documentos');
-                            }}
-                            className="text-slate-600 font-medium hover:underline cursor-pointer"
-                          >
-                            Enviar Doc
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLocalIndividualDoc(emp.limpo);
+                            if (onSelectClientDoc) onSelectClientDoc(emp.limpo);
+                            setSubTab('individual');
+                          }}
+                          className="text-slate-700 font-medium hover:underline cursor-pointer"
+                        >
+                          Controle &amp; Acesso
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenWorkflowModal('nova_demanda', emp.pastaParaModal, 'alvara_inicial')}
+                          className="text-emerald-700 font-medium hover:underline cursor-pointer"
+                        >
+                          {isExternalContador ? '+ Solicitação' : '+ Demanda'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>
@@ -1301,6 +2822,7 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
         </div>
       )}
 
+      {/* ABA 4: PROCESSOS */}
       {subTab === 'processos' && (
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <table className="w-full text-left border-collapse">
@@ -1318,7 +2840,7 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
               {processosCarteira.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-400">
-                    Nenhum processo vinculado à carteira contábil no momento.
+                    Nenhum processo vinculado à seleção atual no momento.
                   </td>
                 </tr>
               ) : (
@@ -1333,7 +2855,12 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
                     </td>
                     <td className={`${rowPad} font-mono text-slate-700`}>{p.num_processo}</td>
                     <td className={`${rowPad} font-medium text-slate-800`}>{p.razao_social}</td>
-                    <td className={`${rowPad} text-slate-600`}>{p.assunto}</td>
+                    <td className={`${rowPad} text-slate-600`}>
+                      <div>{p.assunto}</div>
+                      {p.solicitante_nome && (
+                        <div className="text-[10.5px] text-slate-400">Por: {p.solicitante_nome}</div>
+                      )}
+                    </td>
                     <td className={`${rowPad} font-medium text-slate-700`}>{p.status}</td>
                     <td className={`${rowPad} text-right font-mono text-slate-500 tabular-nums`}>
                       {formatShortBrDate(p.prazo_vistoria || p.validade)}
@@ -1346,22 +2873,25 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
         </div>
       )}
 
+      {/* ABA 5: COFRE DOCUMENTAL COM VALIDADE */}
       {subTab === 'documentos' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <form onSubmit={handleEnviarDocumento} className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs">
-            <h3 className="text-xs font-semibold text-slate-800">Protocolar Documento Contábil / Sanitário</h3>
+            <h3 className="text-xs font-semibold text-slate-800">Protocolar Documento no Cofre Compartilhado</h3>
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">CNPJ da Empresa *</label>
               {isExternalContador ? (
                 <select
                   required
-                  value={docCnpj}
+                  value={docCnpj || (empresaIndividual?.docFormatado ?? '')}
                   onChange={(e) => setDocCnpj(e.target.value)}
-                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono bg-white"
+                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                 >
                   <option value="">Selecione uma empresa da sua carteira...</option>
-                  {carteiraDocs.map((c) => (
-                    <option key={c} value={c}>{c}</option>
+                  {portfolioEmpresas.map((emp) => (
+                    <option key={emp.limpo} value={emp.docFormatado}>
+                      {emp.docFormatado} — {emp.razaoSocial}
+                    </option>
                   ))}
                 </select>
               ) : (
@@ -1384,22 +2914,34 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
               >
                 <option value="PGRSS">PGRSS</option>
                 <option value="Manual de Boas Práticas">Manual de Boas Práticas</option>
-                <option value="Laudo de Dedetização">Laudo de Dedetização</option>
+                <option value="Laudo de Dedetização">Laudo de Dedetização (CCPU)</option>
+                <option value="Laudo de Potabilidade">Laudo de Potabilidade da Água</option>
                 <option value="Contrato Social / Alteração">Contrato Social / Alteração</option>
                 <option value="Comprovante de Taxa / TMI">Comprovante de Taxa / TMI</option>
                 <option value="ART / CRT Responsável Técnico">ART / CRT Responsável Técnico</option>
               </select>
             </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">Nome / Referência do Arquivo *</label>
-              <input
-                type="text"
-                required
-                value={docArquivo}
-                onChange={(e) => setDocArquivo(e.target.value)}
-                placeholder="Ex: PGRSS_2026_assinado.pdf"
-                className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Nome / Arquivo *</label>
+                <input
+                  type="text"
+                  required
+                  value={docArquivo}
+                  onChange={(e) => setDocArquivo(e.target.value)}
+                  placeholder="Ex: PGRSS_2026.pdf"
+                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Validade (alerta)</label>
+                <input
+                  type="date"
+                  value={docValidade}
+                  onChange={(e) => setDocValidade(e.target.value)}
+                  className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+              </div>
             </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">Observações</label>
@@ -1414,25 +2956,145 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
               type="submit"
               className="px-3.5 py-1.5 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium cursor-pointer"
             >
-              Registrar Documento
+              Registrar no Cofre
             </button>
           </form>
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-2.5 bg-[#f4f6f9] border-b border-slate-200 text-xs font-semibold text-slate-700">
-              Documentos Enviados ({documentosVisiveis.length})
+              Cofre Compartilhado ({documentosVisiveis.length})
             </div>
             <div className="divide-y divide-slate-200/80 text-xs">
               {documentosVisiveis.length === 0 ? (
                 <p className="p-6 text-center text-slate-400">Nenhum documento enviado ainda.</p>
               ) : (
-                documentosVisiveis.slice(0, 30).map((d) => (
-                  <div key={d.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-800 truncate">{d.tipo_documento} · {d.nome_arquivo}</div>
-                      <div className="text-[11px] font-mono text-slate-500">CNPJ {d.cnpj_empresa} · {formatShortBrDate(d.data_envio)}</div>
+                documentosVisiveis.slice(0, 40).map((d) => {
+                  const diasVal = d.validade ? diffDaysFromToday(d.validade) : null;
+                  return (
+                    <div key={d.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-800 truncate">{d.tipo_documento} · {d.nome_arquivo}</div>
+                        <div className="text-[11px] text-slate-500">
+                          <span className="font-mono">{d.cnpj_empresa}</span> · {formatShortBrDate(d.data_envio)}
+                          {d.enviado_por ? ` · ${d.enviado_por}` : ''}
+                          {d.validade ? ` · Validade: ${formatShortBrDate(d.validade)}` : ''}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[11px] font-semibold shrink-0 ${
+                          diasVal !== null && diasVal < 0
+                            ? 'text-[#a13c46]'
+                            : diasVal !== null && diasVal <= 30
+                            ? 'text-amber-700'
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {diasVal !== null && diasVal < 0
+                          ? 'VENCIDO'
+                          : diasVal !== null && diasVal <= 30
+                          ? `Vence em ${diasVal}d`
+                          : d.status}
+                      </span>
                     </div>
-                    <span className="text-[11px] font-semibold text-slate-700 shrink-0">{d.status}</span>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ABA 6: AGENDA DE VENCIMENTOS CONSOLIDADA */}
+      {subTab === 'agenda_carteira' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-4 py-2.5 text-xs">
+            <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+              <Calendar className="w-4 h-4 text-[#3b6d96]" />
+              <span>Agenda de Obrigações &amp; Vencimentos da Carteira</span>
+            </span>
+            <div className="flex items-center gap-1">
+              {[
+                { id: 'TODOS', label: 'Todos' },
+                { id: 'VENCIDOS', label: 'Vencidos' },
+                { id: '30D', label: 'Até 30 dias' },
+                { id: '90D', label: 'Até 90 dias' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFiltroAgendaJanela(opt.id as any)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                    filtroAgendaJanela === opt.id
+                      ? 'bg-[#3b6d96] text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="divide-y divide-slate-200/80 text-xs">
+              {agendaVencimentos.length === 0 ? (
+                <p className="p-8 text-center text-slate-400">
+                  Nenhum vencimento ou prazo pendente localizado nesta janela.
+                </p>
+              ) : (
+                agendaVencimentos.map((item) => (
+                  <div key={item.id} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-[#f8fafc]">
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-800">
+                        <span className="font-semibold text-[#285277] mr-1.5">[{item.tipo}]</span>
+                        {item.empresa} — {item.titulo}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        {item.docFormatado} · Data ref.: {item.dataRef ? formatShortBrDate(item.dataRef) : 'Sem prazo'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span
+                        className={`text-[11px] font-semibold tabular-nums ${
+                          item.dias !== null && item.dias < 0
+                            ? 'text-[#a13c46]'
+                            : item.dias !== null && item.dias <= 30
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {item.dias === null
+                          ? 'Sem prazo'
+                          : item.dias < 0
+                          ? `Vencido há ${Math.abs(item.dias)}d`
+                          : item.dias === 0
+                          ? 'Vence hoje'
+                          : `Faltam ${item.dias}d`}
+                      </span>
+                      {item.proc ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectProcesso(item.proc!)}
+                          className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium cursor-pointer"
+                        >
+                          Ver Processo
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenWorkflowModal(
+                              'nova_demanda',
+                              item.pastaParaModal,
+                              item.tipo === 'ALVARÁ' ? 'renovacao_alvara' : 'alvara_inicial'
+                            )
+                          }
+                          className="px-2.5 py-1 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          Renovar / Protocolar
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))
               )}
@@ -1441,6 +3103,7 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
         </div>
       )}
 
+      {/* ABA 7: NOVO ESCRITÓRIO (INTERNO) */}
       {subTab === 'escritorio' && (
         <form onSubmit={handleSalvarEscritorio} className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs max-w-2xl">
           <h3 className="text-xs font-semibold text-slate-800">Cadastrar Novo Escritório de Contabilidade</h3>
@@ -1474,6 +3137,86 @@ export const SinncContadorView: React.FC<SinncContadorViewProps> = ({
             Salvar Escritório Contábil
           </button>
         </form>
+      )}
+
+      {/* Modal de Resumo Executivo do Cliente */}
+      {empresaResumoModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setResumoModalDoc(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-lg max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-lg text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-[#f8fafc] border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Resumo Sanitário — {empresaResumoModal.razaoSocial}
+                </h3>
+                <p className="text-[11px] font-mono text-slate-500">
+                  {empresaResumoModal.docFormatado} · Porte {empresaResumoModal.porte} · {empresaResumoModal.risco}
+                </p>
+              </div>
+              <button type="button" onClick={() => setResumoModalDoc(null)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-2.5 rounded bg-[#f4f6f9] border border-slate-200">
+                  <div className="text-[10.5px] text-slate-500">Pasta VISA</div>
+                  <div className="font-mono font-semibold text-[#285277]">
+                    {empresaResumoModal.pasta ? getDisplayPastaNumero(empresaResumoModal.pasta) : 'Aguardando'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded bg-[#f4f6f9] border border-slate-200">
+                  <div className="text-[10.5px] text-slate-500">Alvará</div>
+                  <div className="font-semibold text-slate-800">{empresaResumoModal.semaforo}</div>
+                </div>
+                <div className="p-2.5 rounded bg-[#f4f6f9] border border-slate-200">
+                  <div className="text-[10.5px] text-slate-500">Processos</div>
+                  <div className="font-semibold text-slate-800">{empresaResumoModal.procsEmpresa.length}</div>
+                </div>
+                <div className="p-2.5 rounded bg-[#f4f6f9] border border-slate-200">
+                  <div className="text-[10.5px] text-slate-500">Exigências</div>
+                  <div className="font-semibold text-amber-700">{empresaResumoModal.exigenciasAbertas.length}</div>
+                </div>
+              </div>
+              <div>
+                <h4 className="font-semibold text-slate-800 mb-1.5">Checklist por Porte ({empresaResumoModal.porte})</h4>
+                <div className="border border-slate-200 rounded divide-y divide-slate-100">
+                  {getChecklistTemplateByPorte(empresaResumoModal.porte, empresaResumoModal.risco).map((c) => {
+                    const st = loadContabChecklistState(empresaResumoModal.limpo)[c.id] || 'PENDENTE';
+                    return (
+                      <div key={c.id} className="px-3 py-2 flex items-center justify-between">
+                        <span>{c.titulo}</span>
+                        <span className="font-semibold text-slate-700">{st}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-[#f8fafc] border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResumoModalDoc(null)}
+                className="px-3 py-1.5 rounded border border-slate-300 text-slate-600 cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBaixarResumoHtml(empresaResumoModal)}
+                className="px-3.5 py-1.5 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar Relatório para Cliente</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -1864,314 +3607,9 @@ export const SinncLaboratorioAestheticView: React.FC<SinncLaboratorioAestheticVi
 };
 
 // ============================================================================
-// 4. CCPU NA ESTÉTICA CAPA TESTE (SEM ALTERAR ARQUIVOS ORIGINAIS DA CCPU)
+// 4. CCPU NA ESTÉTICA CAPA TESTE (OCORRÊNCIAS, ANIMAIS RECOLHIDOS & ALMOXARIFADO)
 // ============================================================================
-interface SinncCcpuAestheticViewProps {
-  currentUser: UserProfile | null;
-  onRefreshState: () => void;
-  onNavigateClassic: (view: string) => void;
-  compactDensity: boolean;
-}
-
-export const SinncCcpuAestheticView: React.FC<SinncCcpuAestheticViewProps> = ({
-  currentUser,
-  onRefreshState,
-  onNavigateClassic,
-  compactDensity,
-}) => {
-  const [ocorrencias, setOcorrencias] = useState<CcpuOcorrenciaItem[]>(() => getLocalCcpuOcorrencias());
-  const [estoque, setEstoque] = useState<CcpuEstoqueItem[]>(() => getLocalCcpuEstoqueItens());
-  const [subTab, setSubTab] = useState<'ocorrencias' | 'estoque'>('ocorrencias');
-  const [query, setQuery] = useState('');
-  const [pragaFilter, setPragaFilter] = useState('TODOS');
-  const [modalNovaAberta, setModalNovaAberta] = useState(false);
-  const [relatorioOcorrencia, setRelatorioOcorrencia] = useState<CcpuOcorrenciaItem | null>(null);
-
-  useEffect(() => {
-    void fetchCcpuOcorrencias().then((res) => setOcorrencias(res.ocorrencias));
-    void fetchCcpuEstoque().then((res) => setEstoque(res.itens));
-  }, []);
-
-  const rowPad = compactDensity ? 'py-2 px-3' : 'py-2.5 px-3.5';
-  const q = query.trim().toLowerCase();
-
-  const handleSaveNova = (nova: CcpuOcorrenciaItem) => {
-    setOcorrencias((prev) => [nova, ...prev]);
-    setModalNovaAberta(false);
-    setRelatorioOcorrencia(nova);
-    void saveCcpuOcorrencia(nova);
-    if (nova.insumosUtilizados && nova.insumosUtilizados.length > 0) {
-      void baixarEstoquePorOcorrencia(nova, nova.servidorResponsavel).then(() => {
-        setEstoque(getLocalCcpuEstoqueItens());
-      });
-    }
-    onRefreshState();
-  };
-
-  const filtradas = useMemo(() => {
-    return ocorrencias.filter((o) => {
-      if (pragaFilter === 'NOTIFICADAS') {
-        if (!o.notificacaoEmitida) return false;
-      } else if (pragaFilter !== 'TODOS' && o.tipoPraga !== pragaFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        (o.protocolo || '').toLowerCase().includes(q) ||
-        (o.bairro || '').toLowerCase().includes(q) ||
-        (o.endereco || '').toLowerCase().includes(q) ||
-        (o.subtipoEspecie || '').toLowerCase().includes(q) ||
-        (o.servidorResponsavel || '').toLowerCase().includes(q)
-      );
-    });
-  }, [ocorrencias, pragaFilter, q]);
-
-  const totalEspecimes = useMemo(
-    () => ocorrencias.reduce((acc, o) => acc + (Number(o.quantidade) || 0), 0),
-    [ocorrencias]
-  );
-  const emAbertoCount = useMemo(
-    () => ocorrencias.filter((o) => o.statusOcorrencia !== 'CONCLUIDO').length,
-    [ocorrencias]
-  );
-  const estoqueCritico = useMemo(
-    () => estoque.filter((i) => i.quantidade_atual <= i.estoque_minimo).length,
-    [estoque]
-  );
-
-  return (
-    <div className="space-y-5 text-left">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/80">
-        <div>
-          <h1 className="text-[17px] font-semibold text-slate-800 tracking-tight">
-            CCPU · Centro de Controle de Pragas Urbanas
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Monitoramento de ocorrências, bueiros, espécimes e insumos · Módulos originais preservados
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setModalNovaAberta(true)}
-            className="px-3 py-1.5 rounded-md bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Nova Ocorrência CCPU</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateClassic('ccpu')}
-            className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <span>Abrir CCPU original</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* KPIs CCPU */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {[
-          { label: 'Ocorrências registradas', value: ocorrencias.length, sub: `${emAbertoCount} em monitoramento/aberto` },
-          { label: 'Espécimes registrados', value: totalEspecimes, sub: 'Total acumulado nas coletas' },
-          { label: 'Notificações emitidas', value: ocorrencias.filter((o) => o.notificacaoEmitida).length, sub: 'Com auto de notificação vinculado' },
-          { label: 'Insumos abaixo do mínimo', value: estoqueCritico, sub: `${estoque.length} itens monitorados`, danger: estoqueCritico > 0 },
-        ].map((k) => (
-          <div key={k.label} className="bg-[#f4f6f9] border border-slate-200/90 rounded-lg p-3.5">
-            <div className="text-[11.5px] font-medium text-slate-600">{k.label}</div>
-            <div className={`text-2xl font-semibold tabular-nums mt-1 ${k.danger ? 'text-[#a13c46]' : 'text-slate-800'}`}>
-              {k.value}
-            </div>
-            <div className="text-[11px] text-slate-500 mt-1 truncate">{k.sub}</div>
-          </div>
-        ))}
-      </div>
-
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filtrar por protocolo CCPU, bairro, endereço, espécie ou agente..."
-            className="!pl-8 !py-1.5 !px-3 !text-xs !font-normal !rounded-md !border-slate-300 !bg-white"
-          />
-        </div>
-
-        <div className="flex items-center gap-1 p-1 bg-[#f4f6f9] border border-slate-200 rounded-md w-fit">
-          {[
-            { id: 'ocorrencias', label: `Ocorrências (${ocorrencias.length})` },
-            { id: 'estoque', label: `Estoque de Insumos (${estoque.length})` },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSubTab(t.id as any)}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
-                subTab === t.id ? 'bg-white text-slate-900 border border-slate-200' : 'text-slate-600'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {subTab === 'ocorrencias' && (
-        <div className="space-y-3">
-          <div className="flex items-center gap-1 p-1 bg-[#f4f6f9] border border-slate-200 rounded-md overflow-x-auto w-fit">
-            {[
-              { id: 'TODOS', label: 'Todos' },
-              { id: 'ESCORPIAO', label: 'Escorpião' },
-              { id: 'ROEDOR', label: 'Roedor' },
-              { id: 'BARATA', label: 'Barata' },
-              { id: 'MOSQUITO', label: 'Mosquito' },
-              { id: 'NOTIFICADAS', label: 'Com Notificação' },
-            ].map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setPragaFilter(f.id)}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
-                  pragaFilter === f.id ? 'bg-white text-slate-900 border border-slate-200' : 'text-slate-600'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#f4f6f9] border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2.5 px-3.5">Protocolo</th>
-                    <th className="py-2.5 px-3.5">Praga / Espécie</th>
-                    <th className="py-2.5 px-3.5">Local / Bairro</th>
-                    <th className="py-2.5 px-3.5">Qtd / Clima</th>
-                    <th className="py-2.5 px-3.5">Agente</th>
-                    <th className="py-2.5 px-3.5">Status</th>
-                    <th className="py-2.5 px-3.5 text-right">Relatório</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/80 text-xs">
-                  {filtradas.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
-                        Nenhuma ocorrência encontrada para os filtros selecionados.
-                      </td>
-                    </tr>
-                  ) : (
-                    filtradas.slice(0, 60).map((o) => (
-                      <tr key={o.id} className="hover:bg-[#f8fafc] transition-colors">
-                        <td className={`${rowPad} font-mono font-medium text-slate-800 whitespace-nowrap`}>
-                          {o.protocolo}
-                          {o.notificacaoEmitida && (
-                            <div className="text-[10.5px] text-amber-700 font-sans">Notif. {o.numeroNotificacao || 'Emitida'}</div>
-                          )}
-                        </td>
-                        <td className={`${rowPad}`}>
-                          <div className="font-medium text-slate-800">{o.subtipoEspecie || o.tipoPraga}</div>
-                          <div className="text-[11px] text-slate-500">{o.tipoPraga}</div>
-                        </td>
-                        <td className={`${rowPad}`}>
-                          <div className="text-slate-800">{o.endereco}{o.numero ? `, ${o.numero}` : ''}</div>
-                          <div className="text-[11px] text-slate-500">{o.bairro} · {o.identificacaoBueiroLocal || o.tipoLocal}</div>
-                        </td>
-                        <td className={`${rowPad} tabular-nums whitespace-nowrap text-slate-600`}>
-                          <div>{o.quantidade} un · {o.temperatura}°C</div>
-                          <div className="text-[11px] text-slate-500">{formatShortBrDate(o.dataHora)}</div>
-                        </td>
-                        <td className={`${rowPad} text-slate-600`}>{o.servidorResponsavel}</td>
-                        <td className={`${rowPad} font-medium text-slate-700 whitespace-nowrap`}>{o.statusOcorrencia}</td>
-                        <td className={`${rowPad} text-right whitespace-nowrap`}>
-                          <button
-                            type="button"
-                            onClick={() => setRelatorioOcorrencia(o)}
-                            className="px-2.5 py-1 rounded bg-[#3b6d96] hover:bg-[#315b7e] text-white text-[11px] font-medium cursor-pointer"
-                          >
-                            Relatório Oficial
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {subTab === 'estoque' && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-2.5 bg-[#f4f6f9] border-b border-slate-200 flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-700">Saldo Atual de Iscas e Larvicidas</span>
-            <button
-              type="button"
-              onClick={() => onNavigateClassic('ccpu')}
-              className="text-[11px] font-medium text-[#3b6d96] hover:underline cursor-pointer"
-            >
-              Movimentar estoque no CCPU original
-            </button>
-          </div>
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-[#f4f6f9] border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                <th className="py-2.5 px-3.5">Insumo</th>
-                <th className="py-2.5 px-3.5">Categoria</th>
-                <th className="py-2.5 px-3.5 text-right">Saldo Atual</th>
-                <th className="py-2.5 px-3.5 text-right">Mínimo</th>
-                <th className="py-2.5 px-3.5">Lote / Validade</th>
-                <th className="py-2.5 px-3.5 text-right">Situação</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/80 text-xs">
-              {estoque.map((item) => {
-                const critico = item.quantidade_atual <= item.estoque_minimo;
-                return (
-                  <tr key={item.id} className="hover:bg-[#f8fafc]">
-                    <td className={`${rowPad} font-medium text-slate-800`}>{item.nome}</td>
-                    <td className={`${rowPad} text-slate-600`}>{item.categoria}</td>
-                    <td className={`${rowPad} text-right font-mono tabular-nums font-semibold text-slate-800`}>
-                      {item.quantidade_atual} {item.unidade === 'litro' ? 'L' : 'un'}
-                    </td>
-                    <td className={`${rowPad} text-right font-mono tabular-nums text-slate-500`}>
-                      {item.estoque_minimo} {item.unidade === 'litro' ? 'L' : 'un'}
-                    </td>
-                    <td className={`${rowPad} font-mono text-slate-500`}>
-                      {item.lote_atual || '—'} {item.validade_lote ? `· Val. ${formatShortBrDate(item.validade_lote)}` : ''}
-                    </td>
-                    <td className={`${rowPad} text-right font-semibold ${critico ? 'text-[#a13c46]' : 'text-emerald-700'}`}>
-                      {critico ? 'Abaixo do mínimo' : 'Adequado'}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* Modais Originais da CCPU (100% Intactos) */}
-      {modalNovaAberta && (
-        <CcpuNovaOcorrenciaModal
-          currentUser={currentUser}
-          onClose={() => setModalNovaAberta(false)}
-          onSave={handleSaveNova}
-        />
-      )}
-
-      <CcpuRelatorioOficialModal
-        ocorrencia={relatorioOcorrencia}
-        onClose={() => setRelatorioOcorrencia(null)}
-      />
-    </div>
-  );
-};
+export { SinncCcpuWorkspace as SinncCcpuAestheticView, type SinncCcpuSubTab } from './SinncCcpuWorkspace';
 
 // ============================================================================
 // 5. CONFIGURAÇÕES, CADASTRO DE USUÁRIOS, PERMISSÕES E SQL SUPABASE
@@ -2179,13 +3617,16 @@ export const SinncCcpuAestheticView: React.FC<SinncCcpuAestheticViewProps> = ({
 interface SinncConfiguracoesUsuariosViewProps {
   currentUser: UserProfile | null;
   users: UserProfile[];
+  escala?: EscalaItem[];
   onSaveUser?: (user: UserProfile) => Promise<boolean> | void;
   onDeleteUser?: (userId: string) => void;
+  onSaveEscalaItem?: (item: EscalaItem) => Promise<EscalaItem | void> | void;
+  onDeleteEscalaItem?: (itemId: string) => Promise<void> | void;
+  initialSubTab?: 'usuarios' | 'agenda_coletiva' | 'externos' | 'sistema';
   onOpenDossiePorDoc: (doc: string, razaoFallback?: string) => void;
   onNavigateClassic: (view: string) => void;
   compactDensity: boolean;
   setCompactDensity: (v: boolean) => void;
-  sqlMigrationSnippet: string;
 }
 
 const ROLES_OPCOES: UserRole[] = [
@@ -2227,22 +3668,33 @@ const SETORES_OPCOES: UserSetor[] = [
 export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuariosViewProps> = ({
   currentUser,
   users,
+  escala = [],
   onSaveUser,
   onDeleteUser,
+  onSaveEscalaItem,
+  onDeleteEscalaItem,
+  initialSubTab,
   onOpenDossiePorDoc,
   onNavigateClassic,
   compactDensity,
   setCompactDensity,
-  sqlMigrationSnippet,
 }) => {
-  const [subTab, setSubTab] = useState<'usuarios' | 'externos' | 'sistema'>('usuarios');
+  const canManageCollective = canUserManageCollectiveAgenda(currentUser);
+  const [subTab, setSubTab] = useState<'usuarios' | 'agenda_coletiva' | 'externos' | 'sistema'>(
+    initialSubTab || 'usuarios'
+  );
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [userSearch, setUserSearch] = useState('');
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [savingUser, setSavingUser] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [copiedSql, setCopiedSql] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
 
   // Campos do formulário de Operador/Servidor
   const [nome, setNome] = useState('');
@@ -2251,12 +3703,33 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
   const [dataNasc, setDataNasc] = useState('1990-01-01');
   const [cargo, setCargo] = useState<UserRole>('FISCAL DE VIGILÂNCIA SANITÁRIA');
   const [setor, setSetor] = useState<UserSetor>('VIGILÂNCIA SANITÁRIA');
+  const [setorAlmoxarifado, setSetorAlmoxarifado] = useState<AlmoxarifadoSetor>('CCPU');
+  const [setorAlmoxCustom, setSetorAlmoxCustom] = useState('');
+  const [setoresAlmoxOpcoes, setSetoresAlmoxOpcoes] = useState<string[]>(() =>
+    getAlmoxarifadoSetoresDisponiveis()
+  );
   const [nivelAcesso, setNivelAcesso] = useState<UserNivelAcesso>('VISA (FISCAL)');
   const [conselho, setConselho] = useState('');
   const [matricula, setMatricula] = useState('');
   const [telefone, setTelefone] = useState('');
   const [cpf, setCpf] = useState('');
   const [paginasPermitidas, setPaginasPermitidas] = useState<string[]>(PRESET_PAGINAS.FISCAL);
+
+  const inferDefaultSetorAlmox = (nivel: string, cargoStr: string): string => {
+    const n = (nivel || '').toUpperCase();
+    const c = (cargoStr || '').toUpperCase();
+    if (n.includes('MASTER') || n.includes('GERAL') || c.includes('MASTER') || c.includes('ADMINISTRATIV')) {
+      return 'TODOS OS SETORES';
+    }
+    if (c.includes('CCPU') || c.includes('ENDEM')) return 'CCPU';
+    if (n.includes('ALIMENT') || c.includes('ALIMENT')) return 'ALIMENTOS';
+    if (n.includes('SAÚDE') || n.includes('SAUDE') || c.includes('SAÚDE') || c.includes('SAUDE')) return 'SAÚDE';
+    if (n.includes('HABITE') || c.includes('HABITE')) return 'HABITE-SE';
+    if (n.includes('SANEAMENTO') || n.includes('AMBIENT') || c.includes('AMBIENT')) return 'SANEAMENTO & AMBIENTAL';
+    if (n.includes('LABORAT') || c.includes('FARMAC') || c.includes('BIOQU')) return 'LABORATÓRIO';
+    if (n.includes('FEIRA') || c.includes('FEIRA')) return 'FEIRAS';
+    return 'CCPU';
+  };
 
   // Bases externas (Contabilidades / Contribuintes / Cidadãos)
   const [contabilidades, setContabilidades] = useState<ContabilidadeProfile[]>(() =>
@@ -2287,6 +3760,9 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
     setDataNasc('1990-01-01');
     setCargo('FISCAL DE VIGILÂNCIA SANITÁRIA');
     setSetor('VIGILÂNCIA SANITÁRIA');
+    setSetorAlmoxarifado('CCPU');
+    setSetorAlmoxCustom('');
+    setSetoresAlmoxOpcoes(getAlmoxarifadoSetoresDisponiveis());
     setNivelAcesso('VISA (FISCAL)');
     setConselho('');
     setMatricula('');
@@ -2304,6 +3780,23 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
     setDataNasc(u.data_nascimento || '1990-01-01');
     setCargo(u.cargo || 'FISCAL DE VIGILÂNCIA SANITÁRIA');
     setSetor(u.setor || 'VIGILÂNCIA SANITÁRIA');
+    const scopeResolved = getUserAlmoxarifadoScope(u);
+    const resolvedSetor = u.setor_almoxarifado
+      ? u.setor_almoxarifado.toUpperCase()
+      : scopeResolved.hasFullControl
+      ? 'TODOS OS SETORES'
+      : scopeResolved.allowedSetor || 'CCPU';
+    const baseOpcoes = getAlmoxarifadoSetoresDisponiveis();
+    if (
+      resolvedSetor &&
+      resolvedSetor !== 'TODOS OS SETORES' &&
+      !baseOpcoes.includes(resolvedSetor)
+    ) {
+      baseOpcoes.push(resolvedSetor);
+    }
+    setSetoresAlmoxOpcoes(baseOpcoes);
+    setSetorAlmoxarifado(resolvedSetor);
+    setSetorAlmoxCustom('');
     setNivelAcesso(u.nivel_acesso || 'VISA (FISCAL)');
     setConselho(u.conselho_regional || '');
     setMatricula(u.matricula || '');
@@ -2331,6 +3824,20 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
     }
     setSavingUser(true);
     try {
+      let setorFinal = setorAlmoxarifado;
+      if (setorFinal === '__NOVO__') {
+        const norm = normalizeSetorAlmoxarifado(setorAlmoxCustom);
+        setorFinal = norm;
+        await adicionarSetorAlmoxarifado(norm);
+        setSetoresAlmoxOpcoes(getAlmoxarifadoSetoresDisponiveis());
+      } else if (
+        setorFinal &&
+        setorFinal !== 'TODOS OS SETORES' &&
+        !ALMOXARIFADO_SETORES_PADRAO.includes(setorFinal)
+      ) {
+        await adicionarSetorAlmoxarifado(setorFinal);
+      }
+
       const payload: UserProfile = {
         ...(editingUser || {}),
         id: editingUser?.id || `usr-${Date.now()}`,
@@ -2340,6 +3847,7 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
         data_nascimento: dataNasc || '1990-01-01',
         cargo,
         setor,
+        setor_almoxarifado: setorFinal || 'CCPU',
         nivel_acesso: nivelAcesso,
         conselho_regional: conselho.trim(),
         matricula: matricula.trim(),
@@ -2355,11 +3863,49 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
       setEditingUser(null);
       setFeedback(
         editingUser
-          ? `Usuário ${payload.nome_completo} atualizado com ${paginasPermitidas.length} módulo(s) liberado(s).`
-          : `Usuário ${payload.nome_completo} cadastrado e sincronizado.`
+          ? `Usuário ${payload.nome_completo} atualizado (Divisão: ${payload.setor}, Setor: ${payload.setor_almoxarifado}) com ${paginasPermitidas.length} módulo(s) liberado(s).`
+          : `Usuário ${payload.nome_completo} cadastrado (Divisão: ${payload.setor}, Setor: ${payload.setor_almoxarifado}) e sincronizado.`
       );
     } finally {
       setSavingUser(false);
+    }
+  };
+
+  const handleDownloadProjectZip = async (parte?: number) => {
+    setDownloadingZip(true);
+    try {
+      const endpoint = parte
+        ? `/api/project/export-zip?parte=${parte}`
+        : '/api/project/export-zip';
+      const response = await fetch(endpoint);
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('application/zip')) {
+        setFeedback(
+          'Download direto disponível apenas pelo ambiente de preview do AI Studio.'
+        );
+        return;
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = parte
+        ? `portal-visa-bc-parte${parte}-${stamp}.zip`
+        : `portal-visa-bc-${stamp}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setFeedback(
+        parte
+          ? `Pacote ZIP (Parte ${parte}) baixado com sucesso (<= 80 arquivos, pronto para o GitHub).`
+          : 'Pacote ZIP completo do projeto baixado com sucesso.'
+      );
+    } catch {
+      setFeedback('Erro ao baixar o arquivo ZIP do projeto.');
+    } finally {
+      setDownloadingZip(false);
     }
   };
 
@@ -2397,6 +3943,30 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
               <span>Novo Usuário / Servidor</span>
             </button>
           )}
+          {canManageCollective && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleDownloadProjectZip(1)}
+                disabled={downloadingZip}
+                className="px-3 py-1.5 rounded-md border border-[#3b6d96]/40 bg-[#f4f8fc] hover:bg-[#e8f1fa] text-[#285277] text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                title="Baixar Parte 1 (máx. 80 arquivos para envio no GitHub Web)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{downloadingZip ? 'Gerando...' : 'ZIP Parte 1 (GitHub)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadProjectZip(2)}
+                disabled={downloadingZip}
+                className="px-3 py-1.5 rounded-md border border-[#3b6d96]/40 bg-[#f4f8fc] hover:bg-[#e8f1fa] text-[#285277] text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                title="Baixar Parte 2 (restante dos arquivos para envio no GitHub Web)"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{downloadingZip ? 'Gerando...' : 'ZIP Parte 2 (GitHub)'}</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => onNavigateClassic('master')}
@@ -2418,8 +3988,12 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
       <div className="flex items-center gap-1 p-1 bg-[#f4f6f9] border border-slate-200 rounded-md w-fit overflow-x-auto">
         {[
           { id: 'usuarios', label: `Usuários & Permissões (${users.length})` },
+          {
+            id: 'agenda_coletiva',
+            label: canManageCollective ? 'Agenda Coletiva' : 'Agenda Coletiva (Admin/Diretor)',
+          },
           { id: 'externos', label: `Munícipes & Contadores (${contabilidades.length + contribuintes.length + cidadaos.length})` },
-          { id: 'sistema', label: 'Preferências & Script SQL' },
+          { id: 'sistema', label: 'Preferências do Sistema' },
         ].map((t) => (
           <button
             key={t.id}
@@ -2433,6 +4007,18 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
           </button>
         ))}
       </div>
+
+      {/* ABA AGENDA COLETIVA (EXCLUSIVA ADMIN / DIRETOR) */}
+      {subTab === 'agenda_coletiva' && (
+        <SinncAgendaColetivaConfigPanel
+          currentUser={currentUser}
+          users={users}
+          escala={escala}
+          onSaveEscalaItem={onSaveEscalaItem}
+          onDeleteEscalaItem={onDeleteEscalaItem}
+          compactDensity={compactDensity}
+        />
+      )}
 
       {/* ABA 1: USUÁRIOS E PERMISSÕES */}
       {subTab === 'usuarios' && (
@@ -2477,7 +4063,7 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Setor</label>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Divisão</label>
                   <select value={setor} onChange={(e) => setSetor(e.target.value as UserSetor)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
                     {SETORES_OPCOES.map((s) => (
                       <option key={s} value={s}>{s}</option>
@@ -2485,8 +4071,48 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
                   </select>
                 </div>
                 <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Setor (Almoxarifado / Lotação)</label>
+                  <select
+                    value={setorAlmoxarifado}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSetorAlmoxarifado(val);
+                      if (val && !paginasPermitidas.includes('ccpu_estoque')) {
+                        setPaginasPermitidas((prev) => [...prev, 'ccpu_estoque']);
+                      }
+                    }}
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                  >
+                    <option value="TODOS OS SETORES">TODOS OS SETORES (Controle Completo)</option>
+                    {setoresAlmoxOpcoes.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                    <option value="__NOVO__">+ Cadastrar novo setor...</option>
+                  </select>
+                  {setorAlmoxarifado === '__NOVO__' && (
+                    <input
+                      type="text"
+                      required
+                      value={setorAlmoxCustom}
+                      onChange={(e) => setSetorAlmoxCustom(e.target.value)}
+                      placeholder="Nome do novo setor (ex: FARMÁCIA, ODONTO...)"
+                      className="mt-1.5 w-full rounded border border-[#3b6d96] px-2.5 py-1.5 text-xs uppercase"
+                    />
+                  )}
+                </div>
+                <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Nível de Acesso</label>
-                  <select value={nivelAcesso} onChange={(e) => setNivelAcesso(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
+                  <select
+                    value={nivelAcesso}
+                    onChange={(e) => {
+                      const nextNivel = e.target.value;
+                      setNivelAcesso(nextNivel);
+                      if (!editingUser) {
+                        setSetorAlmoxarifado(inferDefaultSetorAlmox(nextNivel, cargo));
+                      }
+                    }}
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                  >
                     {NIVEIS_OPCOES.map((n) => (
                       <option key={n} value={n}>{n}</option>
                     ))}
@@ -2503,6 +4129,10 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">CPF</label>
                   <input type="text" value={cpf} onChange={(e) => setCpf(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Data de Nascimento (Agenda Coletiva)</label>
+                  <input type="date" value={dataNasc} onChange={(e) => setDataNasc(e.target.value)} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs tabular-nums" />
                 </div>
               </div>
 
@@ -2600,12 +4230,19 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
                     <th className="py-2.5 px-3.5">Nome / E-mail</th>
                     <th className="py-2.5 px-3.5">Cargo / Nível</th>
                     <th className="py-2.5 px-3.5">Matrícula</th>
-                    <th className="py-2.5 px-3.5">Setor</th>
+                    <th className="py-2.5 px-3.5">Divisão / Setor (Almox.)</th>
                     <th className="py-2.5 px-3.5 text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/80 text-xs">
-                  {filteredUsers.map((u) => (
+                  {filteredUsers.map((u) => {
+                    const scope = getUserAlmoxarifadoScope(u);
+                    const setorLabel = u.setor_almoxarifado
+                      ? u.setor_almoxarifado
+                      : scope.hasFullControl
+                      ? 'TODOS OS SETORES'
+                      : scope.allowedSetor || 'CCPU';
+                    return (
                     <tr key={u.id} className="hover:bg-[#f8fafc] transition-colors">
                       <td className={rowPad}>
                         <div className="font-medium text-slate-800">{u.nome_completo}</div>
@@ -2615,8 +4252,22 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
                         <div className="text-slate-700">{u.cargo}</div>
                         <div className="text-[11px] text-slate-500">{u.nivel_acesso || 'Padrão'}</div>
                       </td>
-                      <td className={`${rowPad} font-mono text-slate-600 tabular-nums`}>{u.matricula || '—'}</td>
-                      <td className={`${rowPad} text-slate-600`}>{u.setor || 'VIGILÂNCIA SANITÁRIA'}</td>
+                      <td className={`${rowPad} font-mono text-slate-600 tabular-nums`}>
+                        <div>{u.matricula || '—'}</div>
+                        {u.data_nascimento && (
+                          <div className="text-[10.5px] text-slate-400">
+                            Nasc.: {u.data_nascimento.split('-').reverse().slice(0, 2).join('/')}
+                          </div>
+                        )}
+                      </td>
+                      <td className={`${rowPad} text-slate-600`}>
+                        <div>{u.setor || 'VIGILÂNCIA SANITÁRIA'}</div>
+                        <div className="mt-0.5">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-medium">
+                            Setor: {setorLabel}
+                          </span>
+                        </div>
+                      </td>
                       <td className={`${rowPad} text-right whitespace-nowrap space-x-2`}>
                         <button
                           type="button"
@@ -2650,7 +4301,8 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
                         )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2726,7 +4378,7 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
         </div>
       )}
 
-      {/* ABA 3: PREFERÊNCIAS & SCRIPT SQL */}
+      {/* ABA 3: PREFERÊNCIAS DO SISTEMA */}
       {subTab === 'sistema' && (
         <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200 text-xs max-w-4xl">
           <div className="p-4 flex items-center justify-between gap-4">
@@ -2756,6 +4408,46 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
             </div>
           </div>
 
+          {canManageCollective && (
+            <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="font-medium text-slate-800">Exportar código-fonte para GitHub (.zip dividido)</div>
+                <div className="text-[11px] text-slate-500">
+                  O GitHub Web aceita até 100 arquivos por envio. Envie primeiro a Parte 1 e depois a Parte 2 (ou use o ZIP Completo via Git CLI).
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadProjectZip(1)}
+                  disabled={downloadingZip}
+                  className="px-3 py-1.5 rounded-md bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Parte 1</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadProjectZip(2)}
+                  disabled={downloadingZip}
+                  className="px-3 py-1.5 rounded-md bg-[#3b6d96] hover:bg-[#315b7e] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Parte 2</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadProjectZip()}
+                  disabled={downloadingZip}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Completo</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="p-4 flex items-center justify-between gap-4">
             <div>
               <div className="font-medium text-slate-800">Usuário autenticado</div>
@@ -2770,30 +4462,6 @@ export const SinncConfiguracoesUsuariosView: React.FC<SinncConfiguracoesUsuarios
             >
               Retornar ao Portal Clássico
             </button>
-          </div>
-
-          <div className="p-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="font-medium text-slate-800 flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5 text-[#3b6d96]" />
-                <span>Script SQL Completo para o Supabase (Opção A Híbrida)</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(sqlMigrationSnippet);
-                  setCopiedSql(true);
-                  setTimeout(() => setCopiedSql(false), 2500);
-                }}
-                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 flex items-center gap-1 cursor-pointer"
-              >
-                <Copy className="w-3 h-3" />
-                <span>{copiedSql ? 'SQL Copiado' : 'Copiar SQL completo'}</span>
-              </button>
-            </div>
-            <pre className="p-3 rounded bg-slate-900 text-slate-100 font-mono text-[11px] max-h-72 overflow-auto leading-relaxed">
-              {sqlMigrationSnippet}
-            </pre>
           </div>
         </div>
       )}

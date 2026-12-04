@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CidadaoProfile,
   ContabilidadeProfile,
@@ -19,12 +19,19 @@ import {
   isValidDocLength,
   loadAllPastasUnificadas,
   obterOuCriarPastaPorCpfCnpj,
+  upsertContribuinteFromCnpjOrForm,
 } from '../../lib/pastaVisaService';
 import { saveHabiteSeRegistro } from '../../lib/interlaceServices';
 import { saveContabilidadeToSupabase } from '../../lib/supabaseService';
-import { fetchCnpj } from '../../lib/cnpjService';
+import { CnpjData, fetchCnpj } from '../../lib/cnpjService';
 import { BAIRROS_BC, INITIAL_CIDADAOS, INITIAL_CONTRIBUINTES } from '../../data/mockData';
-import { ContabilidadeClienteOption, ExternalUserScope, safeReadLocalArray } from './sinncTypes';
+import {
+  ContabilidadeClienteOption,
+  ExternalUserScope,
+  inferPorteEmpresa,
+  loadContabClientesMeta,
+  safeReadLocalArray,
+} from './sinncTypes';
 import { Info, Paperclip, Search, X } from 'lucide-react';
 
 export type SinncWorkflowModalKind =
@@ -174,7 +181,7 @@ interface SinncDemoWorkflowModalsProps {
   onClose: () => void;
   onSaveProcesso: (item: ProcessoItem) => Promise<void> | void;
   onSaveFiscalizacao?: (item: FiscalizacaoItem) => Promise<void> | void;
-  onSaveEscalaItem?: (item: EscalaItem) => Promise<void> | void;
+  onSaveEscalaItem?: (item: EscalaItem) => Promise<EscalaItem | void> | void;
   onSaveFeirante?: (item: FeiranteItem) => Promise<void> | void;
   onCreatedPasta?: (pasta: PastaVisaItem) => void;
 }
@@ -203,14 +210,21 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
   const [doc, setDoc] = useState(initialPasta?.cnpj_cpf || lockedExternalDoc || '');
   const [pastaFisicaOpcional, setPastaFisicaOpcional] = useState('');
   const [razao, setRazao] = useState(initialPasta?.razao_social || '');
+  const [proprietario, setProprietario] = useState('');
   const [assunto, setAssunto] = useState('Solicitação de Alvará Sanitário Inicial');
   const [setor, setSetor] = useState<SetorDemanda>('ALIMENTOS');
   const [bairro, setBairro] = useState(initialPasta?.bairro || 'Centro');
   const [endereco, setEndereco] = useState(initialPasta?.endereco || '');
+  const [cep, setCep] = useState('');
+  const [municipio, setMunicipio] = useState('');
+  const [estado, setEstado] = useState('');
   const [telefoneContato, setTelefoneContato] = useState(initialPasta?.telefone || currentUser?.telefone || '');
   const [emailContato, setEmailContato] = useState(initialPasta?.email || currentUser?.email || '');
   const [observacoes, setObservacoes] = useState('');
   const [loadingRf, setLoadingRf] = useState(false);
+  const [rfSnapshot, setRfSnapshot] = useState<CnpjData | null>(null);
+  const [rfAviso, setRfAviso] = useState<string | null>(null);
+  const lastAutoRfDocRef = useRef<string>('');
   const [saving, setSaving] = useState(false);
 
   // Campos complementares por tipo de serviço
@@ -255,33 +269,108 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
     const allPastas = loadAllPastasUnificadas();
     const localContrib = safeReadLocalArray<ContribuinteProfile>('visa_contribuintes');
     const contribList = localContrib.length > 0 ? localContrib : INITIAL_CONTRIBUINTES;
+    const metaMap = loadContabClientesMeta();
     return linked.map((raw) => {
       const limpo = cleanDoc(raw);
       const pasta = allPastas.find((p) => cleanDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === limpo);
       const contrib = contribList.find((c) => cleanDoc(c.cnpj_cpf) === limpo);
+      const razaoSocial = pasta?.razao_social || contrib?.razao_social || 'Empresa da Carteira';
+      const meta = metaMap[limpo];
       return {
         docLimpo: limpo,
         docFormatado: pasta?.cnpj_cpf || contrib?.cnpj_cpf || formatDoc(limpo) || raw,
-        razaoSocial: pasta?.razao_social || contrib?.razao_social || 'Empresa da Carteira',
+        razaoSocial,
         endereco: pasta?.endereco || contrib?.endereco || '',
         bairro: pasta?.bairro || contrib?.bairro || 'Centro',
         telefone: pasta?.telefone || contrib?.telefone || '',
         email: pasta?.email || contrib?.email || '',
         cnae: pasta?.cnae_principal || contrib?.cnae_principal || '',
+        porte: inferPorteEmpresa(razaoSocial, limpo, meta?.porte || contrib?.porte),
+        risco: (meta?.risco || pasta?.grau_risco || 'MÉDIO RISCO').toUpperCase(),
+        permissaoContador: meta?.permissaoContador || 'TOTAL',
+        empresaTemAcessoProprio: Boolean(contrib),
       };
     });
   }, [externalScope?.contabilidadeClientes, externalScope?.contabilidade?.cnpjs_vinculados]);
+
+  const isGenericOwnerValue = (val?: string | null) => {
+    const u = String(val || '').trim().toUpperCase();
+    return (
+      !u ||
+      u === 'RESPONSÁVEL' ||
+      u === 'PROPRIETÁRIO RESPONSÁVEL' ||
+      u === 'RESPONSÁVEL CADASTRADO' ||
+      u === 'RESPONSÁVEL TÉCNICO' ||
+      u === 'GERENTE RESPONSÁVEL' ||
+      u === 'PROPRIETÁRIO CADASTRADO'
+    );
+  };
+
+  const applyReceitaToForm = (rf: CnpjData, forceOverwrite = false) => {
+    setRfSnapshot(rf);
+    const baseEnd = [rf.rua_api, rf.num_api].filter(Boolean).join(', ');
+    const fullEnd = rf.complemento ? `${baseEnd} - ${rf.complemento}` : baseEnd;
+    const ownerRf = (rf.nome_proprietario || rf.responsavel || '').trim();
+    const cnaeRf = rf.cnaes?.[0] || rf.cnae || '';
+    const bairroMatch = rf.bairro
+      ? BAIRROS_BC.find((b) => b.toLowerCase() === rf.bairro.toLowerCase()) || rf.bairro
+      : '';
+
+    if (rf.razao) {
+      setRazao((prev) => (forceOverwrite || !prev.trim() ? rf.razao : prev));
+    }
+    if (fullEnd) {
+      setEndereco((prev) => (forceOverwrite || !prev.trim() ? fullEnd : prev));
+    }
+    if (bairroMatch) {
+      setBairro((prev) => (forceOverwrite || !prev.trim() || prev === 'Centro' ? bairroMatch : prev));
+    }
+    if (ownerRf && !isGenericOwnerValue(ownerRf)) {
+      setProprietario((prev) => (forceOverwrite || isGenericOwnerValue(prev) ? ownerRf : prev));
+    } else if (ownerRf && forceOverwrite) {
+      setProprietario((prev) => prev || ownerRf);
+    }
+    if (rf.cep) {
+      setCep((prev) => (forceOverwrite || !prev.trim() ? rf.cep || '' : prev));
+    }
+    if (rf.municipio) {
+      setMunicipio((prev) => (forceOverwrite || !prev.trim() ? rf.municipio || '' : prev));
+    }
+    if (rf.estado) {
+      setEstado((prev) => (forceOverwrite || !prev.trim() ? rf.estado || '' : prev));
+    }
+    if (rf.telefone) {
+      setTelefoneContato((prev) => (forceOverwrite || !prev.trim() ? rf.telefone || '' : prev));
+    }
+    if (rf.email) {
+      setEmailContato((prev) => (forceOverwrite || !prev.trim() ? (rf.email || '').toLowerCase() : prev));
+    }
+    if (cnaeRf) {
+      setCnaeAtividade((prev) => (forceOverwrite || !prev.trim() ? cnaeRf : prev));
+    }
+    setRfAviso(
+      forceOverwrite
+        ? 'Dados atualizados pela Receita Federal e prontos para gravação no banco.'
+        : 'Dados preenchidos automaticamente pela Receita Federal (endereço, proprietário e CNAE).'
+    );
+  };
 
   const applyClientByDoc = (rawDoc: string, pastaOverride?: PastaVisaItem | null) => {
     const limpo = cleanDoc(rawDoc);
     if (!limpo) {
       setDoc('');
       setRazao('');
+      setProprietario('');
       setBairro('Centro');
       setEndereco('');
+      setCep('');
+      setMunicipio('');
+      setEstado('');
       setTelefoneContato('');
       setEmailContato('');
       setCnaeAtividade('');
+      setRfSnapshot(null);
+      setRfAviso(null);
       return;
     }
 
@@ -312,10 +401,18 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
       cidMatch?.nome_completo ||
       (optionMatch && optionMatch.razaoSocial !== 'Empresa da Carteira' ? optionMatch.razaoSocial : '') ||
       '';
+    const resolvedProprietario =
+      contribMatch?.nome_proprietario ||
+      (!isGenericOwnerValue(contribMatch?.responsavel) ? contribMatch?.responsavel || '' : '') ||
+      cidMatch?.nome_completo ||
+      '';
     const resolvedEndereco =
       pastaMatch?.endereco || contribMatch?.endereco || cidMatch?.endereco || optionMatch?.endereco || '';
     const resolvedBairro =
       pastaMatch?.bairro || contribMatch?.bairro || cidMatch?.bairro || optionMatch?.bairro || 'Centro';
+    const resolvedCep = contribMatch?.cep || '';
+    const resolvedMunicipio = contribMatch?.municipio || '';
+    const resolvedEstado = contribMatch?.estado || '';
     const resolvedTelefone =
       pastaMatch?.telefone || contribMatch?.telefone || cidMatch?.telefone || optionMatch?.telefone || '';
     const resolvedEmail =
@@ -325,28 +422,27 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
 
     setDoc(formatted);
     setRazao(resolvedRazao);
+    setProprietario(resolvedProprietario);
     setBairro(resolvedBairro);
     setEndereco(resolvedEndereco);
+    setCep(resolvedCep);
+    setMunicipio(resolvedMunicipio);
+    setEstado(resolvedEstado);
     setTelefoneContato(resolvedTelefone);
     setEmailContato(resolvedEmail);
     setCnaeAtividade(resolvedCnae);
+    setRfSnapshot(null);
+    setRfAviso(null);
 
-    if (limpo.length === 14 && (!resolvedRazao || !resolvedEndereco)) {
+    if (
+      limpo.length === 14 &&
+      (!resolvedRazao || !resolvedEndereco || isGenericOwnerValue(resolvedProprietario) || !resolvedCep)
+    ) {
+      lastAutoRfDocRef.current = limpo;
       setLoadingRf(true);
       fetchCnpj(limpo)
         .then((rf) => {
-          if (rf) {
-            setRazao((prev) => prev || rf.razao || '');
-            setEndereco((prev) =>
-              prev || `${rf.rua_api || ''} ${rf.num_api ? `, ${rf.num_api}` : ''}`.trim()
-            );
-            setBairro((prev) => (prev && prev !== 'Centro' ? prev : rf.bairro || prev || 'Centro'));
-            if (rf.telefone) setTelefoneContato((prev) => prev || rf.telefone || '');
-            if (rf.email) setEmailContato((prev) => prev || rf.email || '');
-            if (rf.cnaes?.[0] || rf.cnae) {
-              setCnaeAtividade((prev) => prev || rf.cnaes?.[0] || rf.cnae || '');
-            }
-          }
+          if (rf) applyReceitaToForm(rf, false);
         })
         .catch(() => {
           // ignore RFB lookup errors
@@ -368,9 +464,15 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
         if (isSingleDocExternal) {
           setDoc('');
           setRazao('');
+          setProprietario('');
           setEndereco('');
+          setCep('');
+          setMunicipio('');
+          setEstado('');
           setBairro('Centro');
           setCnaeAtividade('');
+          setRfSnapshot(null);
+          setRfAviso(null);
         }
       } else {
         if (externalScope?.mode === 'CONTABILIDADE') {
@@ -382,8 +484,12 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
             const docPref = lockedExternalDoc || formatDoc(cleanDoc(p?.doc)) || '';
             setDoc(docPref);
             setRazao(initialPasta?.razao_social || p?.razaoSocial || currentUser?.nome_completo || '');
+            setProprietario(p?.proprietario || '');
             setBairro(initialPasta?.bairro || p?.bairro || currentUser?.bairro || 'Centro');
             setEndereco(initialPasta?.endereco || p?.endereco || currentUser?.endereco || '');
+            setCep(p?.cep || '');
+            setMunicipio(p?.municipio || '');
+            setEstado(p?.estado || '');
             setTelefoneContato(initialPasta?.telefone || p?.telefone || currentUser?.telefone || '');
             setEmailContato(initialPasta?.email || p?.email || currentUser?.email || '');
             setCnaeAtividade(initialPasta?.cnae_principal || p?.cnae || '');
@@ -397,6 +503,9 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
 
   useEffect(() => {
     if (!modalKind) return;
+    lastAutoRfDocRef.current = '';
+    setRfSnapshot(null);
+    setRfAviso(null);
     if (externalScope?.mode === 'CONTABILIDADE') {
       setOrigem('PORTAL_CONTADOR');
     } else if (isSingleDocExternal) {
@@ -417,8 +526,12 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
       if (foundServ.id === 'denuncia_sanitaria') {
         setDoc('');
         setRazao('');
+        setProprietario('');
         setBairro('Centro');
         setEndereco('');
+        setCep('');
+        setMunicipio('');
+        setEstado('');
         setTelefoneContato(externalScope?.prefillProfile?.telefone || currentUser?.telefone || '');
         setEmailContato(externalScope?.prefillProfile?.email || currentUser?.email || '');
         setCnaeAtividade('');
@@ -435,50 +548,146 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
           (docDigits
             ? loadAllPastasUnificadas().find((p) => cleanDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === docDigits) || null
             : null);
-        setDoc(resolvedDoc);
-        setRazao(
+        const localContrib = safeReadLocalArray<ContribuinteProfile>('visa_contribuintes');
+        const contribMatch = docDigits
+          ? (localContrib.length > 0 ? localContrib : INITIAL_CONTRIBUINTES).find(
+              (c) => cleanDoc(c.cnpj_cpf) === docDigits
+            ) || null
+          : null;
+
+        const resolvedRazao =
           initialPasta?.razao_social ||
-            pastaMatch?.razao_social ||
-            prefill?.razaoSocial ||
-            currentUser?.nome_completo ||
+          pastaMatch?.razao_social ||
+          contribMatch?.razao_social ||
+          prefill?.razaoSocial ||
+          currentUser?.nome_completo ||
+          '';
+        const resolvedProp =
+          prefill?.proprietario ||
+          contribMatch?.nome_proprietario ||
+          (!isGenericOwnerValue(contribMatch?.responsavel) ? contribMatch?.responsavel || '' : '') ||
+          '';
+        const resolvedEnd =
+          initialPasta?.endereco ||
+          pastaMatch?.endereco ||
+          contribMatch?.endereco ||
+          prefill?.endereco ||
+          currentUser?.endereco ||
+          '';
+        const resolvedCepVal = contribMatch?.cep || prefill?.cep || '';
+        const resolvedMunVal = contribMatch?.municipio || prefill?.municipio || '';
+        const resolvedUfVal = contribMatch?.estado || prefill?.estado || '';
+
+        setDoc(resolvedDoc);
+        setRazao(resolvedRazao);
+        setProprietario(resolvedProp);
+        setBairro(
+          initialPasta?.bairro ||
+            pastaMatch?.bairro ||
+            contribMatch?.bairro ||
+            prefill?.bairro ||
+            currentUser?.bairro ||
+            'Centro'
+        );
+        setEndereco(resolvedEnd);
+        setCep(resolvedCepVal);
+        setMunicipio(resolvedMunVal);
+        setEstado(resolvedUfVal);
+        setTelefoneContato(
+          initialPasta?.telefone ||
+            pastaMatch?.telefone ||
+            contribMatch?.telefone ||
+            prefill?.telefone ||
+            currentUser?.telefone ||
             ''
         );
-        setBairro(
-          initialPasta?.bairro || pastaMatch?.bairro || prefill?.bairro || currentUser?.bairro || 'Centro'
-        );
-        setEndereco(
-          initialPasta?.endereco || pastaMatch?.endereco || prefill?.endereco || currentUser?.endereco || ''
-        );
-        setTelefoneContato(
-          initialPasta?.telefone || pastaMatch?.telefone || prefill?.telefone || currentUser?.telefone || ''
-        );
         setEmailContato(
-          initialPasta?.email || pastaMatch?.email || prefill?.email || currentUser?.email || ''
+          initialPasta?.email ||
+            pastaMatch?.email ||
+            contribMatch?.email ||
+            prefill?.email ||
+            currentUser?.email ||
+            ''
         );
-        setCnaeAtividade(initialPasta?.cnae_principal || pastaMatch?.cnae_principal || prefill?.cnae || '');
+        setCnaeAtividade(
+          initialPasta?.cnae_principal ||
+            pastaMatch?.cnae_principal ||
+            contribMatch?.cnae_principal ||
+            prefill?.cnae ||
+            ''
+        );
+
+        if (
+          docDigits.length === 14 &&
+          (!resolvedRazao || !resolvedEnd || isGenericOwnerValue(resolvedProp) || !resolvedCepVal)
+        ) {
+          lastAutoRfDocRef.current = docDigits;
+          setLoadingRf(true);
+          fetchCnpj(docDigits)
+            .then((rf) => {
+              if (rf) applyReceitaToForm(rf, false);
+            })
+            .catch(() => {})
+            .finally(() => setLoadingRf(false));
+        }
       }
     } else if (externalScope?.mode === 'CONTABILIDADE') {
       if (initialPasta) {
         applyClientByDoc(initialPasta.cnpj_cpf || initialPasta.cpf_cnpj_limpo || '', initialPasta);
+      } else if (externalScope.selectedClientDoc) {
+        applyClientByDoc(formatDoc(externalScope.selectedClientDoc));
       } else if (contabClientOptions.length === 1) {
         applyClientByDoc(contabClientOptions[0].docFormatado);
       } else {
         setDoc('');
         setRazao('');
+        setProprietario('');
         setBairro('Centro');
         setEndereco('');
+        setCep('');
+        setMunicipio('');
+        setEstado('');
         setTelefoneContato('');
         setEmailContato('');
         setCnaeAtividade('');
       }
     } else {
+      const initDigits = cleanDoc(initialPasta?.cnpj_cpf);
+      const localContrib = safeReadLocalArray<ContribuinteProfile>('visa_contribuintes');
+      const contribMatch = initDigits
+        ? (localContrib.length > 0 ? localContrib : INITIAL_CONTRIBUINTES).find(
+            (c) => cleanDoc(c.cnpj_cpf) === initDigits
+          ) || null
+        : null;
+      const resolvedProp =
+        contribMatch?.nome_proprietario ||
+        (!isGenericOwnerValue(contribMatch?.responsavel) ? contribMatch?.responsavel || '' : '') ||
+        '';
       setDoc(initialPasta?.cnpj_cpf || '');
-      setRazao(initialPasta?.razao_social || '');
-      setBairro(initialPasta?.bairro || currentUser?.bairro || 'Centro');
-      setEndereco(initialPasta?.endereco || currentUser?.endereco || '');
-      setTelefoneContato(initialPasta?.telefone || currentUser?.telefone || '');
-      setEmailContato(initialPasta?.email || currentUser?.email || '');
-      setCnaeAtividade(initialPasta?.cnae_principal || '');
+      setRazao(initialPasta?.razao_social || contribMatch?.razao_social || '');
+      setProprietario(resolvedProp);
+      setBairro(initialPasta?.bairro || contribMatch?.bairro || currentUser?.bairro || 'Centro');
+      setEndereco(initialPasta?.endereco || contribMatch?.endereco || currentUser?.endereco || '');
+      setCep(contribMatch?.cep || '');
+      setMunicipio(contribMatch?.municipio || '');
+      setEstado(contribMatch?.estado || '');
+      setTelefoneContato(initialPasta?.telefone || contribMatch?.telefone || currentUser?.telefone || '');
+      setEmailContato(initialPasta?.email || contribMatch?.email || currentUser?.email || '');
+      setCnaeAtividade(initialPasta?.cnae_principal || contribMatch?.cnae_principal || '');
+
+      if (
+        initDigits.length === 14 &&
+        (!initialPasta?.razao_social || !initialPasta?.endereco || isGenericOwnerValue(resolvedProp))
+      ) {
+        lastAutoRfDocRef.current = initDigits;
+        setLoadingRf(true);
+        fetchCnpj(initDigits)
+          .then((rf) => {
+            if (rf) applyReceitaToForm(rf, false);
+          })
+          .catch(() => {})
+          .finally(() => setLoadingRf(false));
+      }
     }
 
     setObservacoes('');
@@ -489,12 +698,14 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
     setConselhoRt('');
     setAnexosNomes([]);
     setPastaFisicaOpcional('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     modalKind,
     initialPasta,
     initialServicoId,
     externalScope?.mode,
     externalScope?.primaryDoc,
+    externalScope?.selectedClientDoc,
     externalScope?.prefillProfile,
     contabClientOptions,
     lockedExternalDoc,
@@ -505,6 +716,32 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
     currentUser?.telefone,
     currentUser?.email,
   ]);
+
+  // Auto-consulta automática à Receita Federal ao digitar um CNPJ válido (14 dígitos)
+  useEffect(() => {
+    if (!modalKind) return;
+    if (origem === 'DENUNCIA_ANONIMA') return;
+    const limpo = cleanDoc(doc);
+    if (limpo.length !== 14) return;
+    if (limpo === lastAutoRfDocRef.current) return;
+    const needsAutoLookup =
+      !razao.trim() || !endereco.trim() || isGenericOwnerValue(proprietario) || !cep.trim();
+    if (!needsAutoLookup) return;
+
+    const timer = setTimeout(() => {
+      lastAutoRfDocRef.current = limpo;
+      setLoadingRf(true);
+      fetchCnpj(limpo)
+        .then((rf) => {
+          if (rf) applyReceitaToForm(rf, false);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingRf(false));
+    }, 450);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc, modalKind, origem]);
 
   if (!modalKind) return null;
 
@@ -542,16 +779,12 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
   const handleConsultarCnpj = async () => {
     const limpo = cleanDoc(doc);
     if (limpo.length !== 14) return;
+    lastAutoRfDocRef.current = limpo;
     setLoadingRf(true);
     try {
       const rf = await fetchCnpj(limpo);
       if (rf) {
-        setRazao(rf.razao || razao);
-        setEndereco(`${rf.rua_api || ''} ${rf.num_api ? `, ${rf.num_api}` : ''}`.trim() || endereco);
-        setBairro(rf.bairro || bairro);
-        if (rf.telefone) setTelefoneContato(rf.telefone);
-        if (rf.email) setEmailContato(rf.email);
-        if (rf.cnaes?.[0] || rf.cnae) setCnaeAtividade(rf.cnaes?.[0] || rf.cnae || '');
+        applyReceitaToForm(rf, true);
       }
     } finally {
       setLoadingRf(false);
@@ -575,7 +808,61 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
       let numPasta = '';
       const limpo = cleanDoc(doc);
 
+      let finalRazao = razao.trim();
+      let finalFantasia = rfSnapshot?.nome_fantasia || razao.trim();
+      let finalProprietario = proprietario.trim();
+      let finalEndereco = endereco.trim();
+      let finalBairro = bairro;
+      let finalCep = cep.trim();
+      let finalMunicipio = municipio.trim();
+      let finalEstado = estado.trim();
+      let finalTelefone = telefoneContato.trim();
+      let finalEmail = emailContato.trim();
+      let finalCnae = cnaeAtividade.trim();
+      let finalCnaes: string[] = rfSnapshot?.cnaes || (finalCnae ? [finalCnae] : []);
+      let finalSituacaoRf = rfSnapshot?.situacao_cadastral || rfSnapshot?.situacao || 'ATIVA';
+
       if (!isAnonima && isValidDocLength(limpo)) {
+        // Puxa dados faltantes da Receita Federal (se CNPJ) e salva automaticamente no cadastro da empresa (Supabase + localStorage)
+        const syncContrib = await upsertContribuinteFromCnpjOrForm(
+          limpo,
+          {
+            razao_social: finalRazao,
+            nome_fantasia: finalFantasia,
+            nome_proprietario: finalProprietario,
+            responsavel: finalProprietario,
+            endereco: finalEndereco,
+            bairro: finalBairro,
+            cep: finalCep,
+            municipio: finalMunicipio,
+            estado: finalEstado,
+            telefone: finalTelefone,
+            email: finalEmail,
+            cnae_principal: finalCnae,
+            cnaes: finalCnaes,
+          },
+          rfSnapshot
+        );
+
+        if (syncContrib) {
+          const c = syncContrib.contribuinte;
+          finalRazao = finalRazao || c.razao_social || '';
+          finalFantasia = c.nome_fantasia || finalRazao || '';
+          finalProprietario = !isGenericOwnerValue(finalProprietario)
+            ? finalProprietario
+            : c.nome_proprietario || c.responsavel || finalProprietario;
+          finalEndereco = finalEndereco || c.endereco || '';
+          finalBairro = finalBairro && finalBairro !== 'Centro' ? finalBairro : c.bairro || finalBairro || 'Centro';
+          finalCep = finalCep || c.cep || '';
+          finalMunicipio = finalMunicipio || c.municipio || '';
+          finalEstado = finalEstado || c.estado || '';
+          finalTelefone = finalTelefone || c.telefone || '';
+          finalEmail = finalEmail || c.email || '';
+          finalCnae = finalCnae || c.cnae_principal || '';
+          if (c.cnaes && c.cnaes.length > 0) finalCnaes = c.cnaes;
+          if (c.situacao_cadastral) finalSituacaoRf = c.situacao_cadastral;
+        }
+
         if (isExternal) {
           // Somente servidores podem criar Pasta VISA; usuários externos apenas vinculam se já existir
           const existing = loadAllPastasUnificadas().find(
@@ -587,13 +874,13 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
           }
         } else {
           const res = await obterOuCriarPastaPorCpfCnpj(limpo, {
-            razao_social: razao,
+            razao_social: finalRazao,
             setor,
-            bairro,
-            endereco,
-            telefone: telefoneContato,
-            email: emailContato,
-            cnae_principal: cnaeAtividade,
+            bairro: finalBairro,
+            endereco: finalEndereco,
+            telefone: finalTelefone,
+            email: finalEmail,
+            cnae_principal: finalCnae,
             pasta_fisica_informada: pastaFisicaOpcional || undefined,
             criado_por: currentUser?.nome_completo || 'Capa Teste Full',
           });
@@ -614,7 +901,10 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
 
       const extras: string[] = [];
       if (selectedServico) extras.push(`Serviço: ${selectedServico.titulo}`);
-      if (cnaeAtividade.trim()) extras.push(`Atividade/CNAE: ${cnaeAtividade.trim()}`);
+      if (finalProprietario && !isGenericOwnerValue(finalProprietario)) {
+        extras.push(`Proprietário/Sócio: ${finalProprietario}`);
+      }
+      if (finalCnae) extras.push(`Atividade/CNAE: ${finalCnae}`);
       if (numAlvaraAnterior.trim()) extras.push(`Alvará anterior: ${numAlvaraAnterior.trim()}`);
       if (numAutoOuTermo.trim()) extras.push(`Auto/Termo ref.: ${numAutoOuTermo.trim()}`);
       if (numProcessoRef.trim()) extras.push(`Processo origem: ${numProcessoRef.trim()}`);
@@ -653,11 +943,11 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
           numero_pasta: numPasta,
           cpf_cnpj_limpo: limpo,
           cnpj_cpf: formatDoc(limpo),
-          titular_nome: pastaResolvida?.razao_social || razao || 'Requerente',
-          nome_edificacao: nomeEdificacao || pastaResolvida?.razao_social || razao || 'Edificação',
+          titular_nome: pastaResolvida?.razao_social || finalRazao || 'Requerente',
+          nome_edificacao: nomeEdificacao || pastaResolvida?.razao_social || finalRazao || 'Edificação',
           tipo_peticao: tipoPeticao,
-          endereco: endereco || pastaResolvida?.endereco || 'Balneário Camboriú',
-          bairro,
+          endereco: finalEndereco || pastaResolvida?.endereco || 'Balneário Camboriú',
+          bairro: finalBairro,
           numero_dic: numeroDic,
           rt_nome: rtNome,
           rt_registro: rtRegistro,
@@ -699,20 +989,25 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
         numero_pasta: numPasta,
         razao_social:
           pastaResolvida?.razao_social ||
-          razao ||
+          finalRazao ||
           (isAnonima ? 'DENÚNCIA ANÔNIMA (AGUARDANDO VINCULAÇÃO)' : 'REQUERENTE'),
-        nome_fantasia: pastaResolvida?.razao_social || razao || 'Estabelecimento',
+        nome_fantasia: finalFantasia || pastaResolvida?.razao_social || finalRazao || 'Estabelecimento',
         assunto: assuntoFinal,
         tipo_servico: selectedServico.titulo,
         setor: origem === 'DENUNCIA_ANONIMA' ? 'OUVIDORIA & DENÚNCIAS' : setor,
         motivacao: selectedServico.motivacao || (origem === 'DENUNCIA_ANONIMA' ? 'DENÚNCIA' : origem),
         origem_solicitacao: origem,
-        bairro,
-        endereco: endereco || pastaResolvida?.endereco || 'Balneário Camboriú',
-        telefone: telefoneContato || pastaResolvida?.telefone,
-        email: emailContato || pastaResolvida?.email,
-        solicitante_nome: currentUser?.nome_completo || razao,
-        solicitante_contato: emailContato || telefoneContato || currentUser?.email,
+        bairro: finalBairro,
+        endereco: finalEndereco || pastaResolvida?.endereco || 'Balneário Camboriú',
+        cep: finalCep || undefined,
+        municipio: finalMunicipio || undefined,
+        estado: finalEstado || undefined,
+        cnaes: finalCnaes.length > 0 ? finalCnaes : undefined,
+        situacao_cadastral: finalSituacaoRf,
+        telefone: finalTelefone || pastaResolvida?.telefone,
+        email: finalEmail || pastaResolvida?.email,
+        solicitante_nome: finalProprietario || currentUser?.nome_completo || finalRazao,
+        solicitante_contato: finalEmail || finalTelefone || currentUser?.email,
         fiscal_responsavel: 'Aguardando Diretoria',
         status: 'EM ANÁLISE',
         grau_risco: (pastaResolvida?.grau_risco as any) || 'MÉDIO RISCO',
@@ -850,6 +1145,21 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
       const numProt = `HAB-${now.getFullYear()}/${String(Math.floor(100 + Math.random() * 899))}`;
       const procId = `proc-hab-${Date.now()}`;
 
+      if (isValidDocLength(limpo)) {
+        await upsertContribuinteFromCnpjOrForm(limpo, {
+          razao_social: razao,
+          nome_proprietario: proprietario,
+          responsavel: proprietario,
+          endereco,
+          bairro,
+          cep,
+          municipio,
+          estado,
+          telefone: telefoneContato,
+          email: emailContato,
+        }, rfSnapshot);
+      }
+
       const habite: HabiteSeRegistroItem = {
         id: `hab-${Date.now()}`,
         numero_protocolo: numProt,
@@ -889,6 +1199,9 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
         origem_solicitacao: origem,
         bairro,
         endereco,
+        cep: cep || undefined,
+        municipio: municipio || undefined,
+        estado: estado || undefined,
         fiscal_responsavel: 'Aguardando Diretoria',
         status: 'EM ANÁLISE',
         observacoes: `Edificação: ${nomeEdificacao} · RT: ${rtNome} (${rtRegistro}) · Área: ${areaM2 || '—'} m²`,
@@ -907,6 +1220,21 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
     setSaving(true);
     try {
       const limpo = cleanDoc(doc);
+      if (isValidDocLength(limpo)) {
+        await upsertContribuinteFromCnpjOrForm(limpo, {
+          razao_social: razao,
+          nome_proprietario: proprietario,
+          responsavel: proprietario,
+          endereco,
+          bairro,
+          cep,
+          municipio,
+          estado,
+          telefone: telefoneContato,
+          email: emailContato,
+        }, rfSnapshot);
+      }
+
       let pastaResolvida: PastaVisaItem | null = null;
       if (isExternal) {
         pastaResolvida =
@@ -1128,6 +1456,31 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
                 </div>
               )}
 
+              {(loadingRf || rfAviso) && (
+                <div
+                  className={`px-3 py-2 rounded border text-[11px] flex items-center justify-between gap-2 ${
+                    loadingRf
+                      ? 'bg-sky-50 border-sky-200 text-sky-800'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  <span>
+                    {loadingRf
+                      ? 'Consultando dados da empresa na Receita Federal...'
+                      : rfAviso}
+                  </span>
+                  {!loadingRf && rfAviso && (
+                    <button
+                      type="button"
+                      onClick={() => setRfAviso(null)}
+                      className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Razão Social / Nome *</label>
@@ -1141,17 +1494,19 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Bairro *</label>
-                  <select value={bairro} onChange={(e) => setBairro(e.target.value)} className="w-full !text-xs !py-2 !px-2.5">
-                    {BAIRROS_BC.map((b) => (
-                      <option key={b} value={b}>{b}</option>
-                    ))}
-                  </select>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Proprietário / Sócio Administrador</label>
+                  <input
+                    type="text"
+                    value={proprietario}
+                    onChange={(e) => setProprietario(e.target.value)}
+                    placeholder="Puxado automaticamente da Receita (CNPJ)"
+                    className="w-full !text-xs !py-2 !px-2.5"
+                  />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-6">
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Endereço / Número / Complemento</label>
                   <input
                     type="text"
@@ -1161,6 +1516,27 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
                     className="w-full !text-xs !py-2 !px-2.5"
                   />
                 </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Bairro *</label>
+                  <select value={bairro} onChange={(e) => setBairro(e.target.value)} className="w-full !text-xs !py-2 !px-2.5">
+                    {BAIRROS_BC.map((b) => (
+                      <option key={b} value={b}>{b}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">CEP</label>
+                  <input
+                    type="text"
+                    value={cep}
+                    onChange={(e) => setCep(e.target.value)}
+                    placeholder="88330-000"
+                    className="w-full !text-xs !py-2 !px-2.5 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Telefone / WhatsApp</label>
                   <input
@@ -1168,6 +1544,16 @@ export const SinncDemoWorkflowModals: React.FC<SinncDemoWorkflowModalsProps> = (
                     value={telefoneContato}
                     onChange={(e) => setTelefoneContato(e.target.value)}
                     placeholder="(47) 99999-9999"
+                    className="w-full !text-xs !py-2 !px-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">E-mail de Contato</label>
+                  <input
+                    type="email"
+                    value={emailContato}
+                    onChange={(e) => setEmailContato(e.target.value)}
+                    placeholder="contato@empresa.com.br"
                     className="w-full !text-xs !py-2 !px-2.5"
                   />
                 </div>

@@ -1,16 +1,19 @@
 import {
   AlvaraSanitarioItem,
+  ContribuinteProfile,
   FeiranteItem,
   FiscalizacaoItem,
   PastaVisaItem,
   ProcessoItem,
 } from '../types';
-import { fetchCnpj } from './cnpjService';
+import { CnpjData, fetchCnpj } from './cnpjService';
+import { INITIAL_CONTRIBUINTES } from '../data/mockData';
 import { isSupabaseConfigured, supabase } from './supabase';
 import {
   fetchAlvarasFromSupabase,
   fetchPastasVisaFromSupabase,
   saveAlvaraToSupabase,
+  saveContribuinteToSupabase,
   saveManyPastasVisaToSupabase,
   savePastaVisaToSupabase,
 } from './supabaseService';
@@ -391,14 +394,67 @@ export async function obterOuCriarPastaPorCpfCnpj(
         merged.endereco = dadosBase.endereco;
         changed = true;
       }
-      if (!merged.bairro && dadosBase.bairro) {
+      if ((!merged.bairro || merged.bairro === 'Centro') && dadosBase.bairro && dadosBase.bairro !== 'Centro') {
         merged.bairro = dadosBase.bairro;
+        changed = true;
+      }
+      if (!merged.telefone && dadosBase.telefone) {
+        merged.telefone = dadosBase.telefone;
+        changed = true;
+      }
+      if (!merged.email && dadosBase.email) {
+        merged.email = dadosBase.email;
         changed = true;
       }
       if (!merged.cnae_principal && dadosBase.cnae_principal) {
         merged.cnae_principal = dadosBase.cnae_principal;
         changed = true;
       }
+
+      if (
+        limpo.length === 14 &&
+        dadosBase.buscarReceita !== false &&
+        (!merged.razao_social || !merged.endereco || !merged.telefone || !merged.email || !merged.cnae_principal)
+      ) {
+        try {
+          const rf = await fetchCnpj(limpo);
+          if (rf && rf.razao) {
+            const baseEndRf = [rf.rua_api, rf.num_api].filter(Boolean).join(', ');
+            const fullEndRf = rf.complemento ? `${baseEndRf} - ${rf.complemento}` : baseEndRf;
+            if (!merged.razao_social) {
+              merged.razao_social = rf.razao;
+              changed = true;
+            }
+            if (!merged.endereco && fullEndRf) {
+              merged.endereco = fullEndRf;
+              changed = true;
+            }
+            if (!merged.bairro && rf.bairro) {
+              merged.bairro = rf.bairro;
+              changed = true;
+            }
+            if (!merged.telefone && rf.telefone) {
+              merged.telefone = rf.telefone;
+              changed = true;
+            }
+            if (!merged.email && rf.email) {
+              merged.email = rf.email;
+              changed = true;
+            }
+            if (!merged.cnae_principal && (rf.cnaes?.[0] || rf.cnae)) {
+              merged.cnae_principal = rf.cnaes?.[0] || rf.cnae || '';
+              changed = true;
+            }
+            if (!merged.grau_risco && rf.risco) {
+              merged.grau_risco = `${rf.risco} RISCO`;
+              changed = true;
+            }
+          }
+        } catch {
+          // segue normalmente com dados locais
+        }
+      }
+
       if (changed) {
         merged.atualizado_em = new Date().toISOString();
         const nextList = currentList.map((x) => (x.id === merged.id ? merged : x));
@@ -423,9 +479,11 @@ export async function obterOuCriarPastaPorCpfCnpj(
     try {
       const rf = await fetchCnpj(limpo);
       if (rf && rf.razao) {
+        const baseEndRf = [rf.rua_api, rf.num_api].filter(Boolean).join(', ');
+        const fullEndRf = rf.complemento ? `${baseEndRf} - ${rf.complemento}` : baseEndRf;
         if (!razao) razao = rf.razao;
         statusRf = rf.situacao_cadastral || rf.situacao || statusRf;
-        if (!endereco) endereco = `${rf.rua_api || ''} ${rf.num_api ? `, ${rf.num_api}` : ''}`.trim();
+        if (!endereco) endereco = fullEndRf;
         if (!bairro) bairro = rf.bairro || '';
         if (!telefone) telefone = rf.telefone || '';
         if (!email) email = rf.email || '';
@@ -788,4 +846,220 @@ export async function executarConsolidacaoLegadoHibrida(
     alvarasAtualizados,
     pastasAtualizadas,
   };
+}
+
+export interface DadosEnriquecimentoContribuinte {
+  razao_social?: string;
+  nome_fantasia?: string;
+  nome_proprietario?: string;
+  responsavel?: string;
+  endereco?: string;
+  numero_complemento?: string;
+  bairro?: string;
+  cep?: string;
+  municipio?: string;
+  estado?: string;
+  telefone?: string;
+  email?: string;
+  cnae_principal?: string;
+  cnaes?: string[];
+  situacao_cadastral?: string;
+  data_abertura?: string;
+  porte?: ContribuinteProfile['porte'];
+  categoria?: ContribuinteProfile['categoria'];
+  forceOverwrite?: boolean;
+  buscarReceitaSeIncompleto?: boolean;
+}
+
+const isPlaceholderOwner = (val?: string | null): boolean => {
+  const u = String(val || '').trim().toUpperCase();
+  return (
+    !u ||
+    u === 'RESPONSÁVEL' ||
+    u === 'PROPRIETÁRIO RESPONSÁVEL' ||
+    u === 'RESPONSÁVEL CADASTRADO' ||
+    u === 'RESPONSÁVEL TÉCNICO' ||
+    u === 'GERENTE RESPONSÁVEL' ||
+    u === 'PROPRIETÁRIO CADASTRADO' ||
+    u === 'CONTRIBUINTE' ||
+    u === 'REQUERENTE'
+  );
+};
+
+/**
+ * Enriquecimento + persistência automática do cadastro da empresa (visa_contribuintes + Supabase).
+ * Usado na abertura inicial do processo e na consulta à Receita Federal para que endereço,
+ * proprietário/sócio e CNAEs já fiquem gravados no banco de dados.
+ */
+export async function upsertContribuinteFromCnpjOrForm(
+  docRaw: string,
+  dados: DadosEnriquecimentoContribuinte = {},
+  rfPreloaded?: CnpjData | null
+): Promise<{ contribuinte: ContribuinteProfile; savedRemote: boolean; rf: CnpjData | null } | null> {
+  const limpo = cleanDoc(docRaw);
+  if (!isValidDocLength(limpo)) return null;
+
+  const localRaw = safeParseArray<ContribuinteProfile>('visa_contribuintes');
+  const baseList = localRaw.length > 0 ? localRaw : INITIAL_CONTRIBUINTES;
+  const existing = baseList.find((c) => cleanDoc(c.cnpj_cpf) === limpo) || null;
+
+  let rf: CnpjData | null = rfPreloaded || null;
+  const formOwner = (dados.nome_proprietario || dados.responsavel || '').trim();
+  const existingOwner = (existing?.nome_proprietario || existing?.responsavel || '').trim();
+  const needsRfLookup =
+    limpo.length === 14 &&
+    !rf &&
+    dados.buscarReceitaSeIncompleto !== false &&
+    (!dados.razao_social?.trim() && !existing?.razao_social?.trim() ||
+      (!dados.endereco?.trim() && !existing?.endereco?.trim()) ||
+      (isPlaceholderOwner(formOwner) && isPlaceholderOwner(existingOwner)) ||
+      (!dados.cep?.trim() && !existing?.cep?.trim()) ||
+      (!dados.cnae_principal?.trim() && !existing?.cnae_principal?.trim()));
+
+  if (needsRfLookup) {
+    try {
+      rf = await fetchCnpj(limpo);
+    } catch {
+      rf = null;
+    }
+  }
+
+  const baseEndRf = [rf?.rua_api, rf?.num_api].filter(Boolean).join(', ');
+  const enderecoRf = rf?.complemento ? `${baseEndRf} - ${rf.complemento}` : baseEndRf;
+  const enderecoForm = dados.endereco?.trim()
+    ? dados.numero_complemento?.trim() &&
+      !dados.endereco.toLowerCase().includes(dados.numero_complemento.trim().toLowerCase())
+      ? `${dados.endereco.trim()}, ${dados.numero_complemento.trim()}`
+      : dados.endereco.trim()
+    : '';
+
+  const ownerRf = (rf?.nome_proprietario || rf?.responsavel || '').trim();
+  const pickFirstNonEmpty = (...vals: (string | undefined | null)[]) =>
+    vals.map((v) => String(v || '').trim()).find(Boolean) || '';
+
+  const razaoFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.razao_social, rf?.razao, existing?.razao_social)
+    : pickFirstNonEmpty(dados.razao_social, existing?.razao_social, rf?.razao);
+
+  const fantasiaFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.nome_fantasia, rf?.nome_fantasia, existing?.nome_fantasia, razaoFinal)
+    : pickFirstNonEmpty(dados.nome_fantasia, existing?.nome_fantasia, rf?.nome_fantasia, razaoFinal);
+
+  const enderecoFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(enderecoForm, enderecoRf, existing?.endereco)
+    : pickFirstNonEmpty(enderecoForm, existing?.endereco, enderecoRf);
+
+  const bairroFromForm = dados.bairro?.trim();
+  const bairroFromExisting = existing?.bairro?.trim();
+  const bairroFinal =
+    bairroFromForm && bairroFromForm.toLowerCase() !== 'centro'
+      ? bairroFromForm
+      : bairroFromExisting && bairroFromExisting.toLowerCase() !== 'centro'
+      ? bairroFromExisting
+      : pickFirstNonEmpty(rf?.bairro, bairroFromForm, bairroFromExisting, 'Centro');
+
+  const cepFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.cep, rf?.cep, existing?.cep)
+    : pickFirstNonEmpty(dados.cep, existing?.cep, rf?.cep);
+
+  const municipioFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.municipio, rf?.municipio, existing?.municipio)
+    : pickFirstNonEmpty(dados.municipio, existing?.municipio, rf?.municipio);
+
+  const estadoFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.estado, rf?.estado, existing?.estado)
+    : pickFirstNonEmpty(dados.estado, existing?.estado, rf?.estado);
+
+  const telefoneFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.telefone, rf?.telefone, existing?.telefone)
+    : pickFirstNonEmpty(dados.telefone, existing?.telefone, rf?.telefone);
+
+  const emailFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.email, rf?.email, existing?.email).toLowerCase()
+    : pickFirstNonEmpty(dados.email, existing?.email, rf?.email).toLowerCase();
+
+  let proprietarioFinal = '';
+  if (!isPlaceholderOwner(formOwner)) {
+    proprietarioFinal = formOwner;
+  } else if (dados.forceOverwrite && !isPlaceholderOwner(ownerRf)) {
+    proprietarioFinal = ownerRf;
+  } else if (!isPlaceholderOwner(existingOwner)) {
+    proprietarioFinal = existingOwner;
+  } else if (!isPlaceholderOwner(ownerRf)) {
+    proprietarioFinal = ownerRf;
+  } else {
+    proprietarioFinal = pickFirstNonEmpty(formOwner, existingOwner, ownerRf);
+  }
+
+  const cnaePrincipalFinal = dados.forceOverwrite
+    ? pickFirstNonEmpty(dados.cnae_principal, rf?.cnaes?.[0], rf?.cnae, existing?.cnae_principal)
+    : pickFirstNonEmpty(dados.cnae_principal, existing?.cnae_principal, rf?.cnaes?.[0], rf?.cnae);
+
+  const cnaeParts = cnaePrincipalFinal.split(' - ');
+  const cnaeCodigo = cnaeParts[0]?.trim() || existing?.cnae_principal_codigo || '';
+  const cnaeDesc =
+    cnaeParts.length > 1
+      ? cnaeParts.slice(1).join(' - ').trim()
+      : existing?.cnae_principal_descricao || '';
+
+  const cnaesFinal =
+    dados.cnaes && dados.cnaes.length > 0
+      ? dados.cnaes
+      : rf?.cnaes && rf.cnaes.length > 0
+      ? rf.cnaes
+      : existing?.cnaes && existing.cnaes.length > 0
+      ? existing.cnaes
+      : cnaePrincipalFinal
+      ? [cnaePrincipalFinal]
+      : [];
+
+  const updatedContrib: ContribuinteProfile = {
+    ...(existing || {}),
+    id: existing?.id || `contrib-${limpo}`,
+    tipo_pessoa: limpo.length === 11 ? 'PF' : 'PJ',
+    categoria: existing?.categoria || dados.categoria || (limpo.length === 11 ? 'AUTONOMO' : 'EMPRESARIO'),
+    cnpj_cpf: formatDoc(limpo),
+    razao_social: razaoFinal || existing?.razao_social || `EMPRESA ${formatDoc(limpo)}`,
+    nome_fantasia: fantasiaFinal || razaoFinal || existing?.nome_fantasia || `EMPRESA ${formatDoc(limpo)}`,
+    porte: dados.porte || existing?.porte,
+    responsavel: proprietarioFinal || existing?.responsavel || razaoFinal || 'Responsável',
+    nome_proprietario: proprietarioFinal || existing?.nome_proprietario || '',
+    email_proprietario: existing?.email_proprietario || '',
+    telefone_proprietario: existing?.telefone_proprietario || '',
+    email: emailFinal,
+    telefone: telefoneFinal,
+    ramo_atividade: existing?.ramo_atividade || cnaePrincipalFinal || '',
+    bairro: bairroFinal,
+    endereco: enderecoFinal,
+    cep: cepFinal,
+    municipio: municipioFinal,
+    estado: estadoFinal,
+    senha: existing?.senha || '123456',
+    data_abertura: dados.data_abertura || rf?.data_abertura || existing?.data_abertura || '',
+    situacao_cadastral:
+      dados.situacao_cadastral || rf?.situacao_cadastral || rf?.situacao || existing?.situacao_cadastral || '',
+    data_situacao_cadastral: rf?.data_situacao_cadastral || existing?.data_situacao_cadastral || '',
+    cnae_principal: cnaePrincipalFinal,
+    cnae_principal_codigo: cnaeCodigo,
+    cnae_principal_descricao: cnaeDesc,
+    cnaes: cnaesFinal,
+    cnaes_secundarios:
+      rf?.cnaes && rf.cnaes.length > 1 ? rf.cnaes.slice(1) : existing?.cnaes_secundarios || [],
+    data_cadastro: existing?.data_cadastro || new Date().toISOString().slice(0, 10),
+  };
+
+  const nextList = [
+    updatedContrib,
+    ...baseList.filter((c) => cleanDoc(c.cnpj_cpf) !== limpo && c.id !== updatedContrib.id),
+  ];
+
+  try {
+    localStorage.setItem('visa_contribuintes', JSON.stringify(nextList));
+    window.dispatchEvent(new Event('visa_contribuintes_updated'));
+  } catch (err) {
+    console.warn('Falha ao gravar visa_contribuintes localmente:', err);
+  }
+
+  const savedRemote = await saveContribuinteToSupabase(updatedContrib);
+  return { contribuinte: updatedContrib, savedRemote, rf };
 }

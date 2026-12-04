@@ -54,7 +54,8 @@ export const SupabaseTab: React.FC<SupabaseTabProps> = ({ onRefreshData }) => {
     { name: 'cidadaos', description: 'Cidadãos cadastrados para consultas e solicitações', status: 'checking' },
     { name: 'pastas_visa', description: 'Pastas físicas, arquivos e situação cadastral do setor administrativo', status: 'checking' },
     { name: 'solicitacoes_potabilidade', description: 'Solicitações de laudo de potabilidade da água (Laboratório e Munícipes)', status: 'checking' },
-    { name: 'tabela_cnaes', description: 'Classificação Nacional de Atividades Econômicas, UFM, RT e Documentos', status: 'checking' }
+    { name: 'tabela_cnaes', description: 'Classificação Nacional de Atividades Econômicas, UFM, RT e Documentos', status: 'checking' },
+    { name: 'agenda_itens', description: 'Agenda Individual dos servidores e Agenda Coletiva da equipe', status: 'checking' }
   ]);
 
   const checkTables = async () => {
@@ -506,6 +507,39 @@ ALTER TABLE public.contribuintes DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cidadaos DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pastas_visa DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tabela_cnaes DISABLE ROW LEVEL SECURITY;
+
+-- 16. TABELA UNIFICADA DE AGENDA INDIVIDUAL E AGENDA COLETIVA
+CREATE TABLE IF NOT EXISTS public.agenda_itens (
+    id TEXT PRIMARY KEY,
+    escopo TEXT NOT NULL CHECK (escopo IN ('INDIVIDUAL', 'COLETIVA')),
+    titulo TEXT NOT NULL,
+    data TEXT NOT NULL,
+    hora_inicio TEXT,
+    hora_fim TEXT,
+    categoria TEXT NOT NULL DEFAULT 'OUTRO',
+    status TEXT NOT NULL DEFAULT 'PENDENTE',
+    local TEXT,
+    numero_pasta TEXT,
+    observacoes TEXT,
+    servidor_id TEXT,
+    servidor_email TEXT,
+    servidor_nome TEXT,
+    setor_alvo TEXT,
+    servidores_envolvidos JSONB DEFAULT '[]'::jsonb,
+    publicar_na_escala BOOLEAN DEFAULT FALSE,
+    escala_id TEXT,
+    criado_por_id TEXT,
+    criado_por_nome TEXT,
+    criado_por_cargo TEXT,
+    criado_em TIMESTAMPTZ DEFAULT NOW(),
+    atualizado_em TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_agenda_itens_escopo_data ON public.agenda_itens (escopo, data);
+CREATE INDEX IF NOT EXISTS idx_agenda_itens_servidor_id ON public.agenda_itens (servidor_id);
+CREATE INDEX IF NOT EXISTS idx_agenda_itens_servidor_email ON public.agenda_itens (servidor_email);
+ALTER TABLE public.agenda_itens ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Permitir Acesso Completo Agenda Itens" ON public.agenda_itens;
+CREATE POLICY "Permitir Acesso Completo Agenda Itens" ON public.agenda_itens FOR ALL USING (true) WITH CHECK (true);
 `;
 
   const copyToClipboard = () => {

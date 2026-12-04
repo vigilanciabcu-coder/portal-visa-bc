@@ -15,6 +15,7 @@ import {
   ContabilidadeProfile,
   ContribuinteProfile,
   CidadaoProfile,
+  PorteEmpresa,
   resolveEffectiveTipoUsuario,
 } from '../../types';
 import { loadAllAlvarasUnificados, loadAllPastasUnificadas } from '../../lib/pastaVisaService';
@@ -32,7 +33,12 @@ export interface ExternalPrefillProfile {
   email: string;
   endereco: string;
   bairro: string;
+  cep?: string;
+  municipio?: string;
+  estado?: string;
+  proprietario?: string;
   cnae?: string;
+  porte?: PorteEmpresa;
 }
 
 export interface ContabilidadeClienteOption {
@@ -44,12 +50,193 @@ export interface ContabilidadeClienteOption {
   telefone?: string;
   email?: string;
   cnae?: string;
+  porte: PorteEmpresa;
+  risco: string;
+  permissaoContador: 'TOTAL' | 'CONSULTA';
+  empresaTemAcessoProprio: boolean;
+}
+
+export interface EmpresaMetaContabil {
+  docLimpo: string;
+  porte: PorteEmpresa;
+  risco?: string;
+  permissaoContador?: 'TOTAL' | 'CONSULTA';
+}
+
+export interface ChecklistItemPorte {
+  id: string;
+  titulo: string;
+  descricao: string;
+  categoria: 'OBRIGATORIO' | 'RECOMENDADO';
+  servicoSugerido?: string;
+}
+
+export type ChecklistStatusValue = 'PENDENTE' | 'EM_DIA' | 'NAO_APLICAVEL';
+
+const LS_CONTAB_META = 'visa_contab_clientes_meta';
+const LS_CONTAB_CHECKLIST = 'visa_contab_checklists';
+
+export function inferPorteEmpresa(
+  razaoSocial?: string,
+  docLimpo?: string,
+  explicitPorte?: PorteEmpresa
+): PorteEmpresa {
+  if (explicitPorte) return explicitPorte;
+  const norm = String(razaoSocial || '').toUpperCase();
+  if (docLimpo && docLimpo.length === 11) return 'MEI';
+  if (norm.includes('MEI') || /^\d{2}\.\d{3}\.\d{3}/.test(norm)) return 'MEI';
+  if (/\bEPP\b/.test(norm) || norm.includes('- EPP') || norm.includes('EMPRESA DE PEQUENO PORTE')) return 'EPP';
+  if (/\bME\b/.test(norm) || norm.includes('- ME') || norm.includes('MICROEMPRESA')) return 'ME';
+  return 'DEMAIS';
+}
+
+export function loadContabClientesMeta(): Record<string, EmpresaMetaContabil> {
+  try {
+    const raw = localStorage.getItem(LS_CONTAB_META);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveContabClienteMeta(meta: EmpresaMetaContabil): void {
+  try {
+    const all = loadContabClientesMeta();
+    all[meta.docLimpo] = { ...(all[meta.docLimpo] || {}), ...meta };
+    localStorage.setItem(LS_CONTAB_META, JSON.stringify(all));
+    window.dispatchEvent(new Event('visa_contab_meta_updated'));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadContabChecklistState(docLimpo: string): Record<string, ChecklistStatusValue> {
+  try {
+    const raw = localStorage.getItem(LS_CONTAB_CHECKLIST);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return (parsed && parsed[docLimpo]) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveContabChecklistItemStatus(
+  docLimpo: string,
+  itemId: string,
+  status: ChecklistStatusValue
+): void {
+  try {
+    const raw = localStorage.getItem(LS_CONTAB_CHECKLIST);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const current = parsed[docLimpo] || {};
+    parsed[docLimpo] = { ...current, [itemId]: status };
+    localStorage.setItem(LS_CONTAB_CHECKLIST, JSON.stringify(parsed));
+    window.dispatchEvent(new Event('visa_contab_meta_updated'));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getChecklistTemplateByPorte(porte: PorteEmpresa, risco?: string): ChecklistItemPorte[] {
+  const isAltoOuMedio =
+    (risco || '').toUpperCase().includes('ALTO') || (risco || '').toUpperCase().includes('MÉDIO') || (risco || '').toUpperCase().includes('MEDIO');
+
+  if (porte === 'MEI' && !isAltoOuMedio) {
+    return [
+      {
+        id: 'ccmei_cnpj',
+        titulo: 'CCMEI / Cartão CNPJ Atualizado',
+        descricao: 'Comprovante de Microempreendedor Individual com CNAE compatível.',
+        categoria: 'OBRIGATORIO',
+      },
+      {
+        id: 'declaracao_baixo_risco',
+        titulo: 'Enquadramento / Dispensa ou Alvará Simplificado',
+        descricao: 'Solicitação inicial ou renovação simplificada para baixo risco.',
+        categoria: 'OBRIGATORIO',
+        servicoSugerido: 'alvara_inicial',
+      },
+      {
+        id: 'reservatorio_agua',
+        titulo: 'Limpeza de Caixa d’Água / Potabilidade',
+        descricao: 'Comprovante semestral de higienização do reservatório (quando aplicável).',
+        categoria: 'RECOMENDADO',
+        servicoSugerido: 'laudo_potabilidade',
+      },
+      {
+        id: 'boas_praticas_basico',
+        titulo: 'Capacitação / Boas Práticas Sanitárias',
+        descricao: 'Certificado básico de manipulação/higiene conforme atividade.',
+        categoria: 'RECOMENDADO',
+      },
+    ];
+  }
+
+  const base: ChecklistItemPorte[] = [
+    {
+      id: 'alvara_vigente',
+      titulo: 'Alvará Sanitário Vigente',
+      descricao: 'Licenciamento anual atualizado perante a Vigilância Sanitária.',
+      categoria: 'OBRIGATORIO',
+      servicoSugerido: 'renovacao_alvara',
+    },
+    {
+      id: 'contrato_social',
+      titulo: 'Contrato Social / Alterações e CNPJ',
+      descricao: 'Atos constitutivos atualizados com endereço e CNAEs compatíveis.',
+      categoria: 'OBRIGATORIO',
+    },
+    {
+      id: 'controle_pragas',
+      titulo: 'Certificado de Controle de Pragas (CCPU)',
+      descricao: 'Comprovante de desinsetização e desratização dentro da validade.',
+      categoria: 'OBRIGATORIO',
+    },
+    {
+      id: 'potabilidade_agua',
+      titulo: 'Limpeza de Reservatório / Laudo de Potabilidade',
+      descricao: 'Comprovante de higienização semestral e análise de água quando exigida.',
+      categoria: 'OBRIGATORIO',
+      servicoSugerido: 'laudo_potabilidade',
+    },
+    {
+      id: 'manual_pops',
+      titulo: 'Manual de Boas Práticas e POPs',
+      descricao: 'Procedimentos Operacionais Padronizados assinados e mantidos no local.',
+      categoria: isAltoOuMedio || porte === 'EPP' || porte === 'DEMAIS' ? 'OBRIGATORIO' : 'RECOMENDADO',
+    },
+  ];
+
+  if (isAltoOuMedio || porte === 'EPP' || porte === 'DEMAIS') {
+    base.push(
+      {
+        id: 'pgrss',
+        titulo: 'PGRSS / Plano de Gerenciamento de Resíduos',
+        descricao: 'Obrigatório para estabelecimentos de saúde, clínicas, farmácias e alto risco.',
+        categoria: 'OBRIGATORIO',
+      },
+      {
+        id: 'responsavel_tecnico',
+        titulo: 'Termo de Responsabilidade Técnica (TRT / ART / CRF)',
+        descricao: 'Registro do profissional legalmente habilitado junto ao conselho de classe.',
+        categoria: isAltoOuMedio ? 'OBRIGATORIO' : 'RECOMENDADO',
+        servicoSugerido: 'responsabilidade_tecnica',
+      }
+    );
+  }
+
+  return base;
 }
 
 export interface ExternalUserScope {
   mode: ExternalScopeMode;
   isExternal: boolean;
   allowedDocs: string[];
+  allPortfolioDocs?: string[];
+  selectedClientDoc?: string | null;
   primaryDoc: string;
   contabilidade: ContabilidadeProfile | null;
   label: string;
@@ -142,6 +329,7 @@ export function resolveUserExternalScope(
         endereco: matchedCid?.endereco || currentUser.endereco || pastaMatch?.endereco || '',
         bairro: matchedCid?.bairro || currentUser.bairro || pastaMatch?.bairro || 'Centro',
         cnae: pastaMatch?.cnae_principal || '',
+        porte: 'MEI',
       },
     };
   }
@@ -172,6 +360,17 @@ export function resolveUserExternalScope(
     const pastaMatch = primaryDoc
       ? allPastas.find((p) => cleanScopeDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === primaryDoc)
       : undefined;
+    const metaMap = loadContabClientesMeta();
+    const razaoFinal =
+      matchedContrib?.razao_social ||
+      pastaMatch?.razao_social ||
+      currentUser.nome_completo ||
+      '';
+    const porteResolvido = inferPorteEmpresa(
+      razaoFinal,
+      primaryDoc,
+      metaMap[primaryDoc]?.porte || matchedContrib?.porte
+    );
     return {
       mode: 'CONTRIBUINTE',
       isExternal: true,
@@ -181,16 +380,21 @@ export function resolveUserExternalScope(
       label: `Contribuinte · ${currentUser.nome_completo}`,
       prefillProfile: {
         doc: matchedContrib?.cnpj_cpf || currentUser.cnpj || currentUser.cpf || pastaMatch?.cnpj_cpf || primaryDoc,
-        razaoSocial:
-          matchedContrib?.razao_social ||
-          pastaMatch?.razao_social ||
-          currentUser.nome_completo ||
-          '',
+        razaoSocial: razaoFinal,
         telefone: matchedContrib?.telefone || pastaMatch?.telefone || currentUser.telefone || '',
         email: matchedContrib?.email || pastaMatch?.email || currentUser.email || '',
         endereco: matchedContrib?.endereco || pastaMatch?.endereco || currentUser.endereco || '',
         bairro: matchedContrib?.bairro || pastaMatch?.bairro || currentUser.bairro || 'Centro',
+        cep: matchedContrib?.cep || '',
+        municipio: matchedContrib?.municipio || '',
+        estado: matchedContrib?.estado || '',
+        proprietario:
+          matchedContrib?.nome_proprietario ||
+          matchedContrib?.responsavel ||
+          currentUser.nome_proprietario ||
+          '',
         cnae: matchedContrib?.cnae_principal || pastaMatch?.cnae_principal || '',
+        porte: porteResolvido,
       },
     };
   }
@@ -227,20 +431,29 @@ export function resolveUserExternalScope(
   const contribList = contribuintesOverride && contribuintesOverride.length > 0
     ? contribuintesOverride
     : (localContrib.length > 0 ? localContrib : INITIAL_CONTRIBUINTES);
+  const metaMap = loadContabClientesMeta();
 
   const contabilidadeClientes: ContabilidadeClienteOption[] = docs.map((docLimpo) => {
     const rawLinked = (matchedContab?.cnpjs_vinculados || []).find((d) => cleanScopeDoc(d) === docLimpo) || docLimpo;
     const pastaMatch = allPastas.find((p) => cleanScopeDoc(p.cpf_cnpj_limpo || p.cnpj_cpf) === docLimpo);
     const contribMatch = contribList.find((c) => cleanScopeDoc(c.cnpj_cpf) === docLimpo);
+    const razaoSocial = pastaMatch?.razao_social || contribMatch?.razao_social || 'Empresa da Carteira';
+    const meta = metaMap[docLimpo];
+    const porte = inferPorteEmpresa(razaoSocial, docLimpo, meta?.porte || contribMatch?.porte);
+    const risco = (meta?.risco || pastaMatch?.grau_risco || 'MÉDIO RISCO').toUpperCase();
     return {
       docLimpo,
       docFormatado: pastaMatch?.cnpj_cpf || contribMatch?.cnpj_cpf || rawLinked,
-      razaoSocial: pastaMatch?.razao_social || contribMatch?.razao_social || 'Empresa da Carteira',
+      razaoSocial,
       endereco: pastaMatch?.endereco || contribMatch?.endereco || '',
       bairro: pastaMatch?.bairro || contribMatch?.bairro || 'Centro',
       telefone: pastaMatch?.telefone || contribMatch?.telefone || '',
       email: pastaMatch?.email || contribMatch?.email || '',
       cnae: pastaMatch?.cnae_principal || contribMatch?.cnae_principal || '',
+      porte,
+      risco,
+      permissaoContador: meta?.permissaoContador || 'TOTAL',
+      empresaTemAcessoProprio: Boolean(contribMatch),
     };
   });
 
@@ -248,6 +461,8 @@ export function resolveUserExternalScope(
     mode: 'CONTABILIDADE',
     isExternal: true,
     allowedDocs: docs,
+    allPortfolioDocs: docs,
+    selectedClientDoc: null,
     primaryDoc: docs[0] || '',
     contabilidade: matchedContab,
     label: `Contabilidade · ${matchedContab?.nome_fantasia || matchedContab?.razao_social || currentUser.nome_completo}`,
@@ -275,6 +490,7 @@ export type SinncNavId =
   | 'contador'
   | 'laboratorio'
   | 'ccpu'
+  | 'ccpu_almoxarifado'
   | 'atendimento'
   | 'programas'
   | 'relatorios'
@@ -317,6 +533,7 @@ export const SINNC_MODULE_LABELS: Record<SinncWorkspaceTabId, string> = {
   contador: 'Portal do Contador',
   laboratorio: 'Laboratório & Potabilidade',
   ccpu: 'CCPU · Controle de Pragas',
+  ccpu_almoxarifado: 'Almoxarifado',
   atendimento: 'Portal Cidadão / Contador',
   programas: 'Laboratório & Programas',
   relatorios: 'Relatórios e BI',
@@ -335,7 +552,8 @@ export interface SinncPortalDataProps {
   users: UserProfile[];
   onSaveProcesso: (item: ProcessoItem) => Promise<void> | void;
   onSaveFiscalizacao?: (item: FiscalizacaoItem) => Promise<void> | void;
-  onSaveEscalaItem?: (item: EscalaItem) => Promise<void> | void;
+  onSaveEscalaItem?: (item: EscalaItem) => Promise<EscalaItem | void> | void;
+  onDeleteEscalaItem?: (itemId: string) => Promise<void> | void;
   onSaveFeirante?: (item: FeiranteItem) => Promise<void> | void;
   onSaveUser?: (user: UserProfile) => Promise<boolean> | void;
   onDeleteUser?: (userId: string) => void;

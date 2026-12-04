@@ -204,7 +204,9 @@ export const SinncPainelInicio: React.FC<SinncPainelInicioProps> = ({
                   : externalScope?.mode === 'CONTRIBUINTE'
                   ? `Dados exclusivos da sua empresa (${externalScope.primaryDoc ? formatDoc(externalScope.primaryDoc) : currentUser?.email || 'CNPJ'})`
                   : externalScope?.mode === 'CONTABILIDADE'
-                  ? `Carteira contábil restrita (${externalScope.allowedDocs.length} CNPJ/CPF vinculado(s))`
+                  ? externalScope.selectedClientDoc
+                    ? `Empresa em foco na carteira (${formatDoc(externalScope.selectedClientDoc)})`
+                    : `Carteira contábil consolidada (${(externalScope.allPortfolioDocs || externalScope.allowedDocs).length} CNPJ/CPF vinculado(s))`
                   : 'Visão geral das pendências, prazos e indicadores integrados pela Pasta VISA'}
               </p>
               <p className="text-[11.5px] text-slate-500 tabular-nums pt-0.5">

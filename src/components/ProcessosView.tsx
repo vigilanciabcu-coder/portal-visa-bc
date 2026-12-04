@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { ProcessoItem, ProcessoStatus, UserProfile, CnaeItem } from '../types';
 import { BAIRROS_BC } from '../data/mockData';
 import { fetchCnpj } from '../lib/cnpjService';
+import { cleanDoc, upsertContribuinteFromCnpjOrForm } from '../lib/pastaVisaService';
 import {
   fetchCnaesFromSupabase,
   getCachedCnaes,
@@ -603,6 +604,23 @@ export const ProcessosView: React.FC<ProcessosViewProps> = ({
     };
 
     onSaveProcesso(itemToSave);
+
+    const docLimpo = cleanDoc(itemToSave.cnpj_cpf);
+    if (docLimpo.length === 11 || docLimpo.length === 14) {
+      void upsertContribuinteFromCnpjOrForm(docLimpo, {
+        razao_social: itemToSave.razao_social,
+        nome_fantasia: itemToSave.nome_fantasia,
+        endereco: formData.endereco,
+        numero_complemento: formData.numeroComplemento,
+        bairro: itemToSave.bairro,
+        cep: formData.cep,
+        municipio: formData.municipio,
+        estado: formData.estado,
+        cnae_principal: cnaeList[0],
+        cnaes: cnaeList,
+        situacao_cadastral: formData.situacaoCadastral,
+      });
+    }
 
     // Envia diretamente para o Google Apps Script (Sheets) e aguarda confirmação real
     const sheetsResult = await saveProcessoToSheets(itemToSave, formData);

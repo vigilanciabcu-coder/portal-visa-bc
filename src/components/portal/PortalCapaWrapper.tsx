@@ -25,6 +25,8 @@ interface PortalCapaWrapperProps {
   onOpenIdeiasModal?: () => void;
   onOpenSolicitacaoMunicipe?: () => void;
   onOpenAcompanhamentoMunicipe?: () => void;
+  agendaStatus?: 'today' | 'tomorrow' | 'none';
+  agendaCount?: number;
 }
 
 export const PortalCapaWrapper: React.FC<PortalCapaWrapperProps> = ({
@@ -45,7 +47,9 @@ export const PortalCapaWrapper: React.FC<PortalCapaWrapperProps> = ({
   canAccessDiretorDemandas,
   onOpenIdeiasModal,
   onOpenSolicitacaoMunicipe,
-  onOpenAcompanhamentoMunicipe
+  onOpenAcompanhamentoMunicipe,
+  agendaStatus = 'none',
+  agendaCount = 0,
 }) => {
   const userType = currentUser?.tipo_usuario || 'SERVIDOR';
   const todayDay = new Date().getDate();
@@ -153,6 +157,8 @@ export const PortalCapaWrapper: React.FC<PortalCapaWrapperProps> = ({
             onNavigate={onNavigate}
             onOpenExternal={onOpenExternal}
             todayDay={todayDay}
+            agendaStatus={agendaStatus}
+            agendaCount={agendaCount}
           />
         </div>
 

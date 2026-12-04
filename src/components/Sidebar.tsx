@@ -10,6 +10,8 @@ interface SidebarProps {
   onOpenExternal: (url: string) => void;
   onOpenPwaModal?: () => void;
   onOpenBackupModal?: () => void;
+  agendaStatus?: 'today' | 'tomorrow' | 'none';
+  agendaCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -20,6 +22,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenExternal,
   onOpenPwaModal,
   onOpenBackupModal,
+  agendaStatus = 'none',
+  agendaCount = 0,
 }) => {
   const isMaster = isUserMaster(currentUser);
 
@@ -140,10 +144,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return <ShieldCheck className="w-6 h-6 text-emerald-400" />;
     }
     if (b.img === 'calendar') {
+      const headerBg =
+        agendaStatus === 'today'
+          ? '#DC2626'
+          : agendaStatus === 'tomorrow'
+          ? '#EA580C'
+          : '#475569';
       return (
-        <div className="sidebar-cal-icon">
-          <div className="sidebar-cal-header"></div>
-          <span className="sidebar-cal-day">{todayDay}</span>
+        <div
+          className="sidebar-cal-icon"
+          style={{ borderColor: agendaStatus === 'none' ? '#334155' : headerBg }}
+        >
+          <div className="sidebar-cal-header" style={{ backgroundColor: headerBg }}></div>
+          <span
+            className="sidebar-cal-day"
+            style={{
+              color:
+                agendaStatus === 'today'
+                  ? '#DC2626'
+                  : agendaStatus === 'tomorrow'
+                  ? '#EA580C'
+                  : '#1e293b',
+            }}
+          >
+            {todayDay}
+          </span>
         </div>
       );
     }
@@ -199,7 +224,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ? 'bg-blue-600 text-white font-bold'
                   : 'hover:bg-slate-800 text-slate-300'
               }`}
-              title={b.nome}
+              title={
+                b.img === 'calendar' && agendaStatus === 'today'
+                  ? `Agenda · ${agendaCount} compromisso(s)/evento(s) hoje`
+                  : b.img === 'calendar' && agendaStatus === 'tomorrow'
+                  ? `Agenda · ${agendaCount} compromisso(s)/evento(s) para amanhã`
+                  : b.nome
+              }
             >
               <div className="w-8 flex justify-center flex-shrink-0">
                 {renderIcon(b)}

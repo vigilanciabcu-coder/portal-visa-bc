@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlvaraSanitarioItem,
   ContabilidadeProfile,
   FeiranteItem,
   FiscalizacaoItem,
@@ -47,6 +48,7 @@ import {
   SinncMunicipeView,
 } from './SinncExtendedViews';
 import { SinncRelatoriosBiView } from './SinncRelatoriosBiView';
+import { SinncAgendaEscalasView } from './SinncAgendaEscalasView';
 import {
   ArrowUpRight,
   Award,
@@ -79,6 +81,11 @@ interface SinncModulesViewsProps {
   feiras: FeiranteItem[];
   escala: EscalaItem[];
   users: UserProfile[];
+  portfolioPastas?: PastaVisaItem[];
+  portfolioAlvaras?: AlvaraSanitarioItem[];
+  portfolioProcessos?: ProcessoItem[];
+  selectedClientDoc?: string | null;
+  onSelectClientDoc?: (docLimpo: string | null) => void;
   onSelectProcesso: (proc: ProcessoItem) => void;
   onSaveProcesso: (proc: ProcessoItem) => Promise<void> | void;
   onOpenDossiePasta: (pasta: PastaVisaItem) => void;
@@ -90,231 +97,15 @@ interface SinncModulesViewsProps {
   onOpenLaudoOficial?: (amostra?: AmostraLaboratorioItem | null, solicitacao?: SolicitacaoLaudoPotabilidadeItem | null) => void;
   onSaveUser?: (user: UserProfile) => Promise<boolean> | void;
   onDeleteUser?: (userId: string) => void;
+  onSaveEscalaItem?: (item: EscalaItem) => Promise<EscalaItem | void> | void;
+  onDeleteEscalaItem?: (itemId: string) => Promise<void> | void;
+  onOpenConfigAgendaColetiva?: () => void;
+  configInitialSubTab?: 'usuarios' | 'agenda_coletiva' | 'externos' | 'sistema';
   onRefreshState: () => void;
   onNavigateClassic: (view: string) => void;
   compactDensity: boolean;
   setCompactDensity: (v: boolean) => void;
 }
-
-const SQL_MIGRATION_SNIPPET = `-- Cole no Supabase SQL Editor (+ New Query) e clique em RUN:
-CREATE TABLE IF NOT EXISTS public.pastas_visa (
-    id TEXT PRIMARY KEY,
-    cnpj_cpf TEXT NOT NULL,
-    cpf_cnpj_limpo TEXT,
-    pasta TEXT,
-    numero_pasta TEXT,
-    pasta_referencia_anterior TEXT,
-    origem_numeracao TEXT DEFAULT 'DIGITAL_6_DIGITOS',
-    razao_social TEXT,
-    status_rf TEXT DEFAULT 'ATIVA',
-    alvara_atualizado TEXT DEFAULT 'SIM',
-    setor TEXT DEFAULT 'VIGILÂNCIA SANITÁRIA',
-    telefone TEXT,
-    email TEXT,
-    endereco TEXT,
-    bairro TEXT,
-    cnae_principal TEXT,
-    grau_risco TEXT,
-    observacoes TEXT,
-    criado_por TEXT,
-    criado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    atualizado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS cpf_cnpj_limpo TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS numero_pasta TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS pasta_referencia_anterior TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS origem_numeracao TEXT DEFAULT 'DIGITAL_6_DIGITOS';
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS telefone TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS email TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS endereco TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS bairro TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS cnae_principal TEXT;
-ALTER TABLE public.pastas_visa ADD COLUMN IF NOT EXISTS grau_risco TEXT;
-
-UPDATE public.pastas_visa
-SET
-  cpf_cnpj_limpo = COALESCE(NULLIF(cpf_cnpj_limpo, ''), regexp_replace(COALESCE(cnpj_cpf, ''), '\\D', '', 'g')),
-  numero_pasta   = COALESCE(NULLIF(numero_pasta, ''), NULLIF(pasta, '')),
-  pasta_referencia_anterior = COALESCE(pasta_referencia_anterior, pasta),
-  origem_numeracao = CASE
-    WHEN COALESCE(origem_numeracao, '') <> '' THEN origem_numeracao
-    WHEN COALESCE(pasta, '') ~ '^\\d{6}$' THEN 'DIGITAL_6_DIGITOS'
-    ELSE 'FISICA_EXISTENTE'
-  END
-WHERE cpf_cnpj_limpo IS NULL OR numero_pasta IS NULL;
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_pastas_visa_cpf_cnpj_limpo
-  ON public.pastas_visa (cpf_cnpj_limpo)
-  WHERE cpf_cnpj_limpo IS NOT NULL AND length(cpf_cnpj_limpo) IN (11, 14);
-CREATE INDEX IF NOT EXISTS idx_pastas_visa_numero_pasta ON public.pastas_visa(numero_pasta);
-
-ALTER TABLE public.pastas_visa ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permitir Acesso Anonimo Pastas Visa" ON public.pastas_visa;
-CREATE POLICY "Permitir Acesso Anonimo Pastas Visa"
-  ON public.pastas_visa FOR ALL USING (true) WITH CHECK (true);
-
-CREATE SEQUENCE IF NOT EXISTS public.seq_pasta_visa_6d START 1 INCREMENT 1;
-
-CREATE OR REPLACE FUNCTION public.gerar_proximo_numero_pasta_6d()
-RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER AS $$
-DECLARE v_num BIGINT; v_codigo TEXT;
-BEGIN
-  LOOP
-    v_num := nextval('public.seq_pasta_visa_6d');
-    v_codigo := lpad(v_num::TEXT, 6, '0');
-    EXIT WHEN NOT EXISTS (
-      SELECT 1 FROM public.pastas_visa p
-      WHERE p.numero_pasta = v_codigo OR p.pasta = v_codigo
-    );
-  END LOOP;
-  RETURN v_codigo;
-END;
-$$;
-
-GRANT EXECUTE ON FUNCTION public.gerar_proximo_numero_pasta_6d() TO anon, authenticated;
-
-CREATE TABLE IF NOT EXISTS public.alvaras_sanitarios (
-    id TEXT PRIMARY KEY,
-    numero_alvara TEXT NOT NULL,
-    ano_exercicio TEXT NOT NULL,
-    tipo_alvara TEXT NOT NULL DEFAULT 'INICIAL',
-    modelo_tipo TEXT DEFAULT 'PONTO_MILHO_CHURROS',
-    pasta TEXT,
-    numero_pasta TEXT,
-    cpf_cnpj_limpo TEXT,
-    cnpj_cpf TEXT NOT NULL,
-    razao_social TEXT NOT NULL,
-    nome_fantasia TEXT,
-    endereco TEXT NOT NULL,
-    numero TEXT NOT NULL,
-    complemento TEXT,
-    bairro TEXT NOT NULL,
-    municipio TEXT NOT NULL DEFAULT 'Balneário Camboriú',
-    cep TEXT,
-    cnae_principal TEXT NOT NULL,
-    cnaes_secundarios JSONB DEFAULT '[]'::jsonb,
-    responsavel_tecnico TEXT,
-    conselho_rt TEXT,
-    validade TEXT NOT NULL,
-    data_emissao TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'ATIVO',
-    setor TEXT NOT NULL DEFAULT 'ALIMENTOS',
-    condicionantes TEXT,
-    fiscal_emissor TEXT,
-    matricula_fiscal TEXT,
-    codigo_autenticacao TEXT,
-    assinatura_digital TEXT,
-    assinado_por TEXT,
-    assinado_em TEXT,
-    modelo_doc_url TEXT,
-    criado_em TIMESTAMPTZ DEFAULT NOW(),
-    atualizado_em TIMESTAMPTZ DEFAULT NOW()
-);
-ALTER TABLE public.alvaras_sanitarios ADD COLUMN IF NOT EXISTS numero_pasta TEXT;
-ALTER TABLE public.alvaras_sanitarios ADD COLUMN IF NOT EXISTS cpf_cnpj_limpo TEXT;
-ALTER TABLE public.alvaras_sanitarios ADD COLUMN IF NOT EXISTS assinatura_digital TEXT;
-ALTER TABLE public.alvaras_sanitarios ADD COLUMN IF NOT EXISTS assinado_por TEXT;
-ALTER TABLE public.alvaras_sanitarios ADD COLUMN IF NOT EXISTS assinado_em TEXT;
-CREATE INDEX IF NOT EXISTS idx_alvaras_cnpj ON public.alvaras_sanitarios (cnpj_cpf);
-CREATE INDEX IF NOT EXISTS idx_alvaras_numero ON public.alvaras_sanitarios (numero_alvara);
-CREATE INDEX IF NOT EXISTS idx_alvaras_status ON public.alvaras_sanitarios (status);
-CREATE INDEX IF NOT EXISTS idx_alvaras_numero_pasta ON public.alvaras_sanitarios(numero_pasta);
-CREATE INDEX IF NOT EXISTS idx_alvaras_cpf_cnpj_limpo ON public.alvaras_sanitarios(cpf_cnpj_limpo);
-ALTER TABLE public.alvaras_sanitarios ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Acesso completo aos alvarás sanitários" ON public.alvaras_sanitarios;
-CREATE POLICY "Acesso completo aos alvarás sanitários"
-  ON public.alvaras_sanitarios FOR ALL USING (true) WITH CHECK (true);
-
-DO $$
-BEGIN
-  IF to_regclass('public.processos') IS NOT NULL THEN
-    ALTER TABLE public.processos ADD COLUMN IF NOT EXISTS numero_pasta TEXT;
-    ALTER TABLE public.processos ADD COLUMN IF NOT EXISTS cpf_cnpj_limpo TEXT;
-    CREATE INDEX IF NOT EXISTS idx_processos_numero_pasta ON public.processos(numero_pasta);
-    CREATE INDEX IF NOT EXISTS idx_processos_cpf_cnpj_limpo ON public.processos(cpf_cnpj_limpo);
-  END IF;
-
-  IF to_regclass('public.fiscalizacoes') IS NOT NULL THEN
-    ALTER TABLE public.fiscalizacoes ADD COLUMN IF NOT EXISTS numero_pasta TEXT;
-    ALTER TABLE public.fiscalizacoes ADD COLUMN IF NOT EXISTS cpf_cnpj_limpo TEXT;
-    CREATE INDEX IF NOT EXISTS idx_fiscalizacoes_numero_pasta ON public.fiscalizacoes(numero_pasta);
-  END IF;
-
-  IF to_regclass('public.solicitacoes_potabilidade') IS NOT NULL THEN
-    ALTER TABLE public.solicitacoes_potabilidade ADD COLUMN IF NOT EXISTS numero_pasta TEXT;
-    ALTER TABLE public.solicitacoes_potabilidade ADD COLUMN IF NOT EXISTS cpf_cnpj_limpo TEXT;
-    CREATE INDEX IF NOT EXISTS idx_solicitacoes_potab_pasta ON public.solicitacoes_potabilidade(numero_pasta);
-  END IF;
-
-  IF to_regclass('public.laboratorio') IS NOT NULL THEN
-    ALTER TABLE public.laboratorio ADD COLUMN IF NOT EXISTS numero_pasta TEXT;
-    ALTER TABLE public.laboratorio ADD COLUMN IF NOT EXISTS cpf_cnpj_limpo TEXT;
-  END IF;
-
-  IF to_regclass('public.feiras') IS NOT NULL THEN
-    ALTER TABLE public.feiras ADD COLUMN IF NOT EXISTS numero_pasta TEXT;
-    ALTER TABLE public.feiras ADD COLUMN IF NOT EXISTS cpf_cnpj_limpo TEXT;
-  END IF;
-END $$;
-
-CREATE TABLE IF NOT EXISTS public.habite_se_registros (
-    id TEXT PRIMARY KEY,
-    numero_protocolo TEXT NOT NULL UNIQUE,
-    numero_pasta TEXT NOT NULL,
-    cpf_cnpj_limpo TEXT NOT NULL,
-    cnpj_cpf TEXT NOT NULL,
-    titular_nome TEXT NOT NULL,
-    nome_edificacao TEXT,
-    tipo_peticao TEXT DEFAULT 'TOTAL',
-    endereco TEXT,
-    bairro TEXT,
-    numero_dic TEXT,
-    rt_nome TEXT,
-    rt_registro TEXT,
-    area_total_m2 TEXT,
-    fiscal_responsavel TEXT,
-    status TEXT DEFAULT 'EM ANÁLISE',
-    processo_id TEXT,
-    observacoes TEXT,
-    criado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    atualizado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_habite_se_pasta ON public.habite_se_registros(numero_pasta);
-CREATE INDEX IF NOT EXISTS idx_habite_se_doc ON public.habite_se_registros(cpf_cnpj_limpo);
-ALTER TABLE public.habite_se_registros ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permitir Acesso Completo HabiteSe Registros" ON public.habite_se_registros;
-CREATE POLICY "Permitir Acesso Completo HabiteSe Registros"
-  ON public.habite_se_registros FOR ALL USING (true) WITH CHECK (true);
-
-CREATE TABLE IF NOT EXISTS public.pas_juridico (
-    id TEXT PRIMARY KEY,
-    numero_pas TEXT NOT NULL UNIQUE,
-    numero_pasta TEXT NOT NULL,
-    cpf_cnpj_limpo TEXT NOT NULL,
-    cnpj_cpf TEXT NOT NULL,
-    razao_social TEXT NOT NULL,
-    processo_origem_id TEXT,
-    processo_origem_protocolo TEXT,
-    auto_infracao_origem TEXT,
-    enquadramento_legal TEXT,
-    resumo_fatos TEXT,
-    fiscal_autuante TEXT,
-    data_instauracao TEXT,
-    prazo_defesa_limite TEXT,
-    status TEXT DEFAULT 'INSTAURADO',
-    valor_multa_ufm TEXT,
-    defesa_texto TEXT,
-    decisao_final TEXT,
-    criado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    atualizado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_pas_juridico_pasta ON public.pas_juridico(numero_pasta);
-CREATE INDEX IF NOT EXISTS idx_pas_juridico_doc ON public.pas_juridico(cpf_cnpj_limpo);
-ALTER TABLE public.pas_juridico ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permitir Acesso Completo PAS Juridico" ON public.pas_juridico;
-CREATE POLICY "Permitir Acesso Completo PAS Juridico"
-  ON public.pas_juridico FOR ALL USING (true) WITH CHECK (true);`;
 
 export const SinncModulesViews: React.FC<SinncModulesViewsProps> = ({
   activeTab,
@@ -328,6 +119,11 @@ export const SinncModulesViews: React.FC<SinncModulesViewsProps> = ({
   feiras,
   escala,
   users,
+  portfolioPastas,
+  portfolioAlvaras,
+  portfolioProcessos,
+  selectedClientDoc,
+  onSelectClientDoc,
   onSelectProcesso,
   onSaveProcesso,
   onOpenDossiePasta,
@@ -339,6 +135,10 @@ export const SinncModulesViews: React.FC<SinncModulesViewsProps> = ({
   onOpenLaudoOficial,
   onSaveUser,
   onDeleteUser,
+  onSaveEscalaItem,
+  onDeleteEscalaItem,
+  onOpenConfigAgendaColetiva,
+  configInitialSubTab,
   onRefreshState,
   onNavigateClassic,
   compactDensity,
@@ -1094,68 +894,18 @@ export const SinncModulesViews: React.FC<SinncModulesViewsProps> = ({
     );
   }
 
-  // 3. AGENDA
+  // 3. AGENDA INDIVIDUAL DO SERVIDOR & PROGRAMAÇÃO COLETIVA
   if (activeTab === 'agenda') {
-    const vistoriasAgendadas = processos.filter(
-      (p) => p.status === 'VISTORIA AGENDADA' || Boolean(p.agendado_para)
-    );
     return (
-      <div className="space-y-4 text-left">
-        {renderSectionHeader('Agenda de inspeções programadas e retornos automáticos de notificação')}
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 bg-[#f4f6f9] border-b border-slate-200 text-xs font-semibold text-slate-700 tabular-nums">
-              Inspeções agendadas ({vistoriasAgendadas.length})
-            </div>
-            <div className="divide-y divide-slate-200/70">
-              {vistoriasAgendadas.length === 0 ? (
-                <p className="text-xs text-slate-400 p-6 text-center">Nenhuma vistoria agendada.</p>
-              ) : (
-                vistoriasAgendadas.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => onSelectProcesso(p)}
-                    className="w-full px-4 py-2.5 hover:bg-[#f8fafc] flex items-center justify-between gap-3 text-left text-xs cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-800 truncate">{p.razao_social}</div>
-                      <div className="text-[11px] text-slate-500 truncate">
-                        {p.endereco} {p.bairro ? `· ${p.bairro}` : ''} · {p.fiscal_responsavel || 'Equipe'}
-                      </div>
-                    </div>
-                    <span className="font-mono text-slate-700 tabular-nums shrink-0">
-                      {formatShortBrDate(p.agendado_para || p.prazo_vistoria)}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-
-          <div className="lg:col-span-6 bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 bg-[#f4f6f9] border-b border-slate-200 text-xs font-semibold text-slate-700 tabular-nums">
-              Escalas e retornos de notificação ({escala.length})
-            </div>
-            <div className="divide-y divide-slate-200/70">
-              {escala.slice(0, 20).map((item) => (
-                <div key={item.id} className="px-4 py-2.5 flex items-start justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-medium text-slate-800 truncate">{item.descricao || item.tipo}</div>
-                    <div className="text-[11px] text-slate-500 truncate">
-                      {item.tipo} · {item.servidores}
-                    </div>
-                  </div>
-                  <span className="font-mono text-slate-600 tabular-nums shrink-0">
-                    {formatShortBrDate(item.data)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
+      <SinncAgendaEscalasView
+        currentUser={currentUser}
+        users={users}
+        processos={processos}
+        escala={escala}
+        onSelectProcesso={onSelectProcesso}
+        onOpenConfigAgendaColetiva={() => onOpenConfigAgendaColetiva?.()}
+        compactDensity={compactDensity}
+      />
     );
   }
 
@@ -2359,6 +2109,11 @@ export const SinncModulesViews: React.FC<SinncModulesViewsProps> = ({
         externalScope={externalScope}
         metrics={metrics}
         processos={processos}
+        portfolioPastas={portfolioPastas}
+        portfolioAlvaras={portfolioAlvaras}
+        portfolioProcessos={portfolioProcessos}
+        selectedClientDoc={selectedClientDoc}
+        onSelectClientDoc={onSelectClientDoc}
         onSelectProcesso={onSelectProcesso}
         onOpenDossiePorDoc={onOpenDossiePorDoc}
         onOpenWorkflowModal={onOpenWorkflowModal}
@@ -2386,10 +2141,12 @@ export const SinncModulesViews: React.FC<SinncModulesViewsProps> = ({
     );
   }
 
-  if (activeTab === 'ccpu') {
+  if (activeTab === 'ccpu' || activeTab === 'ccpu_almoxarifado') {
     return (
       <SinncCcpuAestheticView
+        key={activeTab}
         currentUser={currentUser}
+        initialSubTab={activeTab === 'ccpu_almoxarifado' ? 'almoxarifado' : 'ocorrencias'}
         onRefreshState={onRefreshState}
         onNavigateClassic={onNavigateClassic}
         compactDensity={compactDensity}
@@ -2397,18 +2154,21 @@ export const SinncModulesViews: React.FC<SinncModulesViewsProps> = ({
     );
   }
 
-  // 11. CONFIGURAÇÕES, CADASTRO DE USUÁRIOS & SCRIPT SQL SUPABASE
+  // 11. CONFIGURAÇÕES, CADASTRO DE USUÁRIOS & AGENDA COLETIVA
   return (
     <SinncConfiguracoesUsuariosView
       currentUser={currentUser}
       users={users}
+      escala={escala}
       onSaveUser={onSaveUser}
       onDeleteUser={onDeleteUser}
+      onSaveEscalaItem={onSaveEscalaItem}
+      onDeleteEscalaItem={onDeleteEscalaItem}
+      initialSubTab={configInitialSubTab}
       onOpenDossiePorDoc={onOpenDossiePorDoc}
       onNavigateClassic={onNavigateClassic}
       compactDensity={compactDensity}
       setCompactDensity={setCompactDensity}
-      sqlMigrationSnippet={SQL_MIGRATION_SNIPPET}
     />
   );
 };
