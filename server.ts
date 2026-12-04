@@ -11,6 +11,11 @@ function getPort(): number {
     const parsed = parseInt(process.argv[portArgIdx + 1], 10);
     if (!isNaN(parsed) && parsed !== 8080) return parsed;
   }
+  const eqPortArg = process.argv.find((arg) => arg.startsWith('--port='));
+  if (eqPortArg) {
+    const parsed = parseInt(eqPortArg.slice('--port='.length), 10);
+    if (!isNaN(parsed) && parsed !== 8080) return parsed;
+  }
   if (process.env.PORT && process.env.PORT !== '8080') {
     const parsed = parseInt(process.env.PORT, 10);
     if (!isNaN(parsed)) return parsed;
@@ -84,10 +89,10 @@ app.get('/manifest.webmanifest', (_req, res) => {
 
 const initVite = async () => {
   if (process.env.NODE_ENV !== 'production') {
-    try {
-      if (process.env.DISABLE_HMR === undefined) {
-        process.env.DISABLE_HMR = 'true';
-      }
+    if (process.env.DISABLE_HMR === undefined) {
+      process.env.DISABLE_HMR = 'true';
+    }
+    const startVite = async () => {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: { middlewareMode: true, hmr: false, ws: false, watch: null },
@@ -95,8 +100,19 @@ const initVite = async () => {
       });
       viteServerInstance = vite;
       viteMiddleware = vite.middlewares;
-    } catch (err) {
-      console.error('Erro ao inicializar middleware do Vite:', err);
+    };
+    try {
+      await startVite();
+    } catch (firstErr) {
+      console.error('Erro ao inicializar middleware do Vite (tentando novamente):', firstErr);
+      try {
+        await new Promise((r) => setTimeout(r, 200));
+        await startVite();
+      } catch (secondErr) {
+        console.error('Falha definitiva ao inicializar middleware do Vite:', secondErr);
+        resolveViteReady();
+        process.exit(1);
+      }
     }
   }
   resolveViteReady();
@@ -106,7 +122,34 @@ const publicDir = path.join(process.cwd(), 'public');
 const publicStaticFallback = express.static(publicDir);
 
 app.use(async (req, res, next) => {
+  const servePatchedViteClientIfDisabled = async () => {
+    if (
+      req.method === 'GET' &&
+      req.path === '/@vite/client' &&
+      process.env.DISABLE_HMR === 'true' &&
+      viteServerInstance
+    ) {
+      try {
+        const result = await viteServerInstance.transformRequest('/@vite/client');
+        if (result?.code) {
+          const patchedCode = result.code.replace(
+            /\btransport\.connect\s*\(\s*createHMRHandler\s*\(\s*handleMessage\s*\)\s*\)\s*;?/g,
+            '/* HMR disabled in preview: WebSocket connect skipped */'
+          );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.status(200).send(patchedCode);
+          return true;
+        }
+      } catch {
+        // Fallback para middleware padrão do Vite
+      }
+    }
+    return false;
+  };
+
   if (viteMiddleware) {
+    if (await servePatchedViteClientIfDisabled()) return;
     return viteMiddleware(req, res, next);
   }
   if (process.env.NODE_ENV === 'production') {
@@ -122,36 +165,16 @@ app.use(async (req, res, next) => {
     }
   }
 
-  const isHtmlNav =
-    req.method === 'GET' &&
-    (req.path === '/' ||
-      req.path === '/index.html' ||
-      (req.headers.accept || '').includes('text/html'));
-
   try {
-    if (isHtmlNav) {
-      await Promise.race([
-        viteReadyPromise,
-        new Promise((resolve) => setTimeout(resolve, 25)),
-      ]);
-      if (!viteMiddleware) {
-        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
-        return res.send(
-          `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>VISA-BC</title><meta http-equiv="refresh" content="1"></head><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,-apple-system,sans-serif;background:#eef1f5;color:#1e293b;"><div style="text-align:center;font-size:14px;">Iniciando ambiente VISA-BC...</div><script>setInterval(function(){fetch('/api/ready').then(function(r){return r.json()}).then(function(d){if(d&&d.ready)location.reload()}).catch(function(){})},300);</script></body></html>`
-        );
-      }
-    } else {
-      await viteReadyPromise;
-    }
-
+    await viteReadyPromise;
+    if (await servePatchedViteClientIfDisabled()) return;
     if (viteMiddleware) {
       return viteMiddleware(req, res, next);
     }
+    return res.status(503).send('Vite middleware unavailable');
   } catch (err) {
     return next(err);
   }
-  next();
 });
 
 if (process.env.NODE_ENV === 'production') {
@@ -162,36 +185,56 @@ if (process.env.NODE_ENV === 'production') {
   });
 }
 
-// Load .env lazily if present and bind port 3000 immediately
-if (fs.existsSync(path.join(process.cwd(), '.env')) || fs.existsSync(path.join(process.cwd(), '.env.local'))) {
-  import('dotenv').then((dotenv) => dotenv.config({ quiet: true } as any)).catch(() => {});
+async function startServer() {
+  // Load .env if present before binding/warming routes
+  try {
+    if (fs.existsSync(path.join(process.cwd(), '.env')) || fs.existsSync(path.join(process.cwd(), '.env.local'))) {
+      const dotenv = await import('dotenv');
+      dotenv.config({ quiet: true } as any);
+    }
+  } catch {
+    // Ignore missing/invalid .env in hosted environments
+  }
+
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`\n  ➜  Local:   http://localhost:${PORT}/`);
+    console.log(`  ➜  Network: http://0.0.0.0:${PORT}/\n`);
+    void initVite().finally(() => {
+      void ensureApiRoutes().catch((err) => {
+        console.error('Erro ao pré-carregar rotas da API:', err);
+      });
+    });
+  });
+
+  httpServer.on('error', (err) => {
+    console.error('Erro ao iniciar servidor HTTP:', err);
+    process.exit(1);
+  });
+
+  let shuttingDown = false;
+  const shutdownGracefully = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceExitTimer = setTimeout(() => process.exit(0), 500);
+    const closeVite = viteServerInstance
+      ? Promise.resolve(viteServerInstance.close()).catch(() => {})
+      : Promise.resolve();
+    const closeHttp = new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+    });
+    if (typeof (httpServer as any).closeIdleConnections === 'function') {
+      (httpServer as any).closeIdleConnections();
+    }
+    if (typeof (httpServer as any).closeAllConnections === 'function') {
+      (httpServer as any).closeAllConnections();
+    }
+    Promise.allSettled([closeHttp, closeVite]).finally(() => {
+      clearTimeout(forceExitTimer);
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', shutdownGracefully);
+  process.on('SIGINT', shutdownGracefully);
 }
 
-const httpServer = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  ➜  Local:   http://localhost:${PORT}/`);
-  console.log(`  ➜  Network: http://0.0.0.0:${PORT}/\n`);
-  // Yield briefly so initial health and root probes succeed before Vite warms up
-  setTimeout(() => {
-    void initVite().finally(() => {
-      void ensureApiRoutes();
-    });
-  }, 50);
-});
-
-httpServer.on('error', (err) => {
-  console.error('Erro ao iniciar servidor HTTP:', err);
-  process.exit(1);
-});
-
-const shutdownGracefully = () => {
-  httpServer.close(() => {
-    if (viteServerInstance) {
-      Promise.resolve(viteServerInstance.close()).finally(() => process.exit(0));
-    } else {
-      process.exit(0);
-    }
-  });
-  setTimeout(() => process.exit(0), 1500).unref();
-};
-process.on('SIGTERM', shutdownGracefully);
-process.on('SIGINT', shutdownGracefully);
+void startServer();

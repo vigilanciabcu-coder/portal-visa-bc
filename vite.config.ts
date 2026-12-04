@@ -11,10 +11,11 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(typeof __dirname !== 'undefined' ? __dirname : process.cwd(), '.'),
       },
     },
     server: {
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
@@ -22,6 +23,8 @@ export default defineConfig(() => {
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
     optimizeDeps: {
+      entries: ['index.html', 'src/main.tsx'],
+      exclude: ['@google/genai', 'dotenv', 'esbuild', 'express'],
       holdUntilCrawlEnd: false,
       esbuildOptions: {
         sourcemap: false,

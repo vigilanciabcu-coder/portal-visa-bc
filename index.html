@@ -16,15 +16,19 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script>
-      // Registro seguro do Service Worker do PWA (apenas após o carregamento total e sem bloquear o DOM)
-      if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
+      // Registro seguro do Service Worker do PWA apenas em produção standalone (nunca em iframes ou preview dev)
+      if (
+        'serviceWorker' in navigator &&
+        window.self === window.top &&
+        window.location.protocol === 'https:' &&
+        !window.location.hostname.startsWith('ais-dev-')
+      ) {
         window.addEventListener('load', function() {
           navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(function(reg) {
             reg.update().catch(function() {});
           }).catch(function() {
-            // Em iframes restritos ou sandbox sem permissão, degrada graciosamente sem erro
+            // Degrada graciosamente sem erro em ambientes restritos
           });
         });
       }

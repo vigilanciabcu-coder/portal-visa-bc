@@ -201,6 +201,7 @@ export function createServerApiRouter(): express.Router {
           '5611-2/03 - LANCHONETES, CASAS DE CHÁ, DE SUCOS E SIMILARES',
         ],
         responsavel: 'MARIA DA SILVA SANTOS',
+        nome_proprietario: 'MARIA DA SILVA SANTOS',
         telefone: '(47) 99123-4567',
         tipo_atividade: 'Restaurante / Alimentação',
         risco: 'MÉDIO',
@@ -220,6 +221,7 @@ export function createServerApiRouter(): express.Router {
           '5611-2/01 - RESTAURANTES E SIMILARES',
         ],
         responsavel: 'JOÃO BATISTA DOS SANTOS',
+        nome_proprietario: 'JOÃO BATISTA DOS SANTOS',
         telefone: '(47) 98877-6655',
         tipo_atividade: 'Feira Livre / Ambulante',
         risco: 'BAIXO',
@@ -239,12 +241,13 @@ export function createServerApiRouter(): express.Router {
           '4722-9/01 - COMÉRCIO VAREJISTA DE CARNES - AÇOUGUE',
         ],
         responsavel: 'PEDRO HENRIQUE OLIVEIRA',
+        nome_proprietario: 'PEDRO HENRIQUE OLIVEIRA',
         telefone: '(47) 3367-1000',
         tipo_atividade: 'Supermercado / Açougue',
         risco: 'ALTO',
       },
       '10203040000150': {
-        razao: 'HOTELaria E TURISMO BEIRA MAR BC LTDA',
+        razao: 'HOTELARIA E TURISMO BEIRA MAR BC LTDA',
         nome_fantasia: 'HOTEL BEIRA MAR BC',
         municipio: 'BALNEÁRIO CAMBORIÚ',
         estado: 'SC',
@@ -258,6 +261,7 @@ export function createServerApiRouter(): express.Router {
           '5611-2/01 - RESTAURANTES E SIMILARES',
         ],
         responsavel: 'ANA PAULA MENDES',
+        nome_proprietario: 'ANA PAULA MENDES',
         telefone: '(47) 3361-2020',
         tipo_atividade: 'Hotel / Pousada',
         risco: 'MÉDIO',
@@ -277,6 +281,7 @@ export function createServerApiRouter(): express.Router {
           '4721-1/02 - PADARIA E CONFEITARIA COM PREDOMINÂNCIA DE REVENDA',
         ],
         responsavel: 'SAMUEL SILVEIRA RAMOS',
+        nome_proprietario: 'SAMUEL SILVEIRA RAMOS',
         telefone: '(47) 3360-0741',
         tipo_atividade: 'Lanchonete / Fast Food',
         risco: 'BAIXO',
@@ -301,6 +306,7 @@ export function createServerApiRouter(): express.Router {
         cnae_principal_codigo: '6920-6/01',
         cnae_principal_descricao: 'Atividades de contabilidade',
         responsavel: 'CARLOS EDUARDO SILVEIRA (CRC/SC 019842/O)',
+        nome_proprietario: 'CARLOS EDUARDO SILVEIRA',
         telefone: '(47) 3367-8899',
         tipo_atividade: 'Serviços Contábeis',
         risco: 'BAIXO',
@@ -331,6 +337,43 @@ export function createServerApiRouter(): express.Router {
         formattedCode = `${strCode.slice(0, 4)}-${strCode[4]}/${strCode.slice(5)}`;
       }
       return desc ? `${formattedCode} - ${desc.toUpperCase().trim()}` : formattedCode;
+    };
+
+    const extractSocioOuTitular = (d: any): string => {
+      const qsa: any[] = Array.isArray(d?.qsa) ? d.qsa : [];
+      if (qsa.length > 0) {
+        const preferred =
+          qsa.find((s) => {
+            const qual = String(s?.qualificacao_socio || s?.qual || '').toUpperCase();
+            return (
+              qual.includes('ADMINISTRADOR') ||
+              qual.includes('TITULAR') ||
+              qual.includes('PRESIDENTE') ||
+              qual.includes('EMPRESÁRIO') ||
+              qual.includes('EMPRESARIO')
+            );
+          }) || qsa[0];
+        const nome = String(preferred?.nome_socio || preferred?.nome || '').trim();
+        if (nome) return nome;
+      }
+      const razaoRaw = String(d?.razao_social || d?.nome || '').trim();
+      const nat = String(d?.natureza_juridica || d?.codigo_natureza_juridica || '').toUpperCase();
+      const isMeiOrEi =
+        Boolean(d?.opcao_pelo_mei) ||
+        nat.includes('EMPRES') ||
+        nat.includes('2135') ||
+        nat.includes('213-5') ||
+        /^\d{2}\.\d{3}\.\d{3}\s+/.test(razaoRaw) ||
+        /\s+\d{11}$/.test(razaoRaw);
+      if (isMeiOrEi && razaoRaw) {
+        const cleaned = razaoRaw
+          .replace(/^\d{2}\.\d{3}\.\d{3}\s+/, '')
+          .replace(/\s+\d{11}$/, '')
+          .replace(/\s+\d{3}\.\d{3}\.\d{3}-\d{2}$/, '')
+          .trim();
+        if (cleaned) return cleaned;
+      }
+      return '';
     };
 
     const classifyActivity = (desc: string) => {
@@ -379,7 +422,7 @@ export function createServerApiRouter(): express.Router {
           const dataAbertura = d.data_inicio_atividade || d.abertura || '';
           const dataSit = d.data_situacao_cadastral || d.data_situacao || '';
           const cnaeCode = String(d.cnae_fiscal || d.cnae_fiscal_codigo || d.codigo || '').trim();
-          const socioNome = d.qsa?.[0]?.nome_socio || d.qsa?.[0]?.nome || '';
+          const socioNome = extractSocioOuTitular(d);
 
           res.json({
             razao: d.razao_social || d.nome_fantasia || 'ESTABELECIMENTO CADASTRADO',
@@ -389,6 +432,7 @@ export function createServerApiRouter(): express.Router {
             cep: formatCep(d.cep) || '88330-000',
             rua_api: rua,
             num_api: d.numero || '100',
+            complemento: d.complemento || '',
             bairro: d.bairro || 'Centro',
             cnae: cnaeDesc,
             cnaes: allCnaes.length > 0 ? allCnaes : [primaryCnae || cnaeDesc],
@@ -431,7 +475,7 @@ export function createServerApiRouter(): express.Router {
           const dataAbertura = d.data_inicio_atividade || d.abertura || '';
           const dataSit = d.data_situacao_cadastral || d.data_situacao || '';
           const cnaeCode = String(d.cnae_fiscal || d.cnae_fiscal_codigo || d.codigo || '').trim();
-          const socioNome = d.qsa?.[0]?.nome_socio || d.qsa?.[0]?.nome || '';
+          const socioNome = extractSocioOuTitular(d);
 
           res.json({
             razao: d.razao_social || d.nome_fantasia || 'ESTABELECIMENTO CADASTRADO',
@@ -441,6 +485,7 @@ export function createServerApiRouter(): express.Router {
             cep: formatCep(d.cep) || '88330-000',
             rua_api: `${d.descricao_tipo_de_logradouro || ''} ${d.logradouro || ''}`.trim() || 'AVENIDA BRASIL',
             num_api: d.numero || '100',
+            complemento: d.complemento || '',
             bairro: d.bairro || 'Centro',
             cnae: cnaeDesc,
             cnaes: allCnaes.length > 0 ? allCnaes : [primaryCnae || cnaeDesc],
@@ -486,7 +531,7 @@ export function createServerApiRouter(): express.Router {
             const dataAbertura = d.abertura || '';
             const dataSit = d.data_situacao || '';
             const cnaeCode = d.atividade_principal?.[0]?.code ? String(d.atividade_principal[0].code).replace(/\D/g, '') : '';
-            const socioNome = d.qsa?.[0]?.nome || '';
+            const socioNome = extractSocioOuTitular(d);
 
             res.json({
               razao: d.nome || d.fantasia || 'ESTABELECIMENTO CADASTRADO',
@@ -496,6 +541,7 @@ export function createServerApiRouter(): express.Router {
               cep: formatCep(d.cep) || '88330-000',
               rua_api: d.logradouro || 'AVENIDA BRASIL',
               num_api: d.numero || '100',
+              complemento: d.complemento || '',
               bairro: d.bairro || 'Centro',
               cnae: cnaeDesc,
               cnaes: allCnaes.length > 0 ? allCnaes : [primaryCnae || cnaeDesc],
@@ -867,7 +913,7 @@ def should_skip_dir(rel_dir):
 def should_skip_file(filename):
     if filename.startswith('.env') and filename != '.env.example':
         return True
-    if filename.endswith('.log') or filename.endswith('.tmp'):
+    if filename.endswith('.log') or filename.endswith('.tmp') or filename.endswith('.zip'):
         return True
     return False
 
@@ -889,10 +935,38 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
 `;
 
     try {
-      await execFileAsync('python3', ['-c', pyScript, rootDir, tmpZipPath], {
-        timeout: 25000,
-      });
-      const zipBuffer = fs.readFileSync(tmpZipPath);
+      let zipBuffer: Buffer;
+      try {
+        await execFileAsync('python3', ['-c', pyScript, rootDir, tmpZipPath], {
+          timeout: 25000,
+        });
+        zipBuffer = fs.readFileSync(tmpZipPath);
+      } catch {
+        const JSZipModule = await import('jszip');
+        const JSZip = (JSZipModule.default || JSZipModule) as any;
+        const zip = new JSZip();
+        const excludeDirs = new Set(['node_modules', '.git', 'dist', '.next', '.aistudio', '.vercel', '__pycache__']);
+        const walkDir = (dir: string, relBase: string) => {
+          const entries = fs.readdirSync(dir, { withFileTypes: true });
+          for (const entry of entries) {
+            const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) {
+              if (excludeDirs.has(entry.name) || relPath === 'public/assets/aistudio' || relPath.startsWith('public/assets/aistudio/')) {
+                continue;
+              }
+              walkDir(path.join(dir, entry.name), relPath);
+            } else if (entry.isFile()) {
+              if ((entry.name.startsWith('.env') && entry.name !== '.env.example') || entry.name.endsWith('.log') || entry.name.endsWith('.tmp') || entry.name.endsWith('.zip')) {
+                continue;
+              }
+              zip.file(relPath, fs.readFileSync(path.join(dir, entry.name)));
+            }
+          }
+        };
+        walkDir(rootDir, '');
+        zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      }
+
       const stamp = new Date().toISOString().slice(0, 10);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(

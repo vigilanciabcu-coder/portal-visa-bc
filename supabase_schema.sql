@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS public.operadores (
     telefone TEXT,
     conselho_regional TEXT,
     setor TEXT DEFAULT 'VIGILÂNCIA SANITÁRIA',
+    setor_almoxarifado TEXT,
     nivel_acesso TEXT DEFAULT 'VISA (FISCAL)',
     senha TEXT DEFAULT '123456',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS public.operadores (
 ALTER TABLE public.operadores ADD COLUMN IF NOT EXISTS telefone TEXT;
 ALTER TABLE public.operadores ADD COLUMN IF NOT EXISTS conselho_regional TEXT;
 ALTER TABLE public.operadores ADD COLUMN IF NOT EXISTS setor TEXT DEFAULT 'VIGILÂNCIA SANITÁRIA';
+ALTER TABLE public.operadores ADD COLUMN IF NOT EXISTS setor_almoxarifado TEXT;
 ALTER TABLE public.operadores ADD COLUMN IF NOT EXISTS nivel_acesso TEXT DEFAULT 'VISA (FISCAL)';
 ALTER TABLE public.operadores ADD COLUMN IF NOT EXISTS senha TEXT DEFAULT '123456';
 ALTER TABLE public.operadores ADD COLUMN IF NOT EXISTS paginas_permitidas JSONB DEFAULT '[]'::jsonb;
@@ -525,6 +527,44 @@ CREATE TABLE IF NOT EXISTS public.solicitacoes_potabilidade (
 ALTER TABLE public.solicitacoes_potabilidade ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Permitir Acesso Anonimo Solicitacoes Potabilidade" ON public.solicitacoes_potabilidade;
 CREATE POLICY "Permitir Acesso Anonimo Solicitacoes Potabilidade" ON public.solicitacoes_potabilidade FOR ALL USING (true) WITH CHECK (true);
+
+-- 14. Tabela Unificada de Agenda Individual e Agenda Coletiva
+CREATE TABLE IF NOT EXISTS public.agenda_itens (
+    id TEXT PRIMARY KEY,
+    escopo TEXT NOT NULL CHECK (escopo IN ('INDIVIDUAL', 'COLETIVA')),
+    titulo TEXT NOT NULL,
+    data TEXT NOT NULL,
+    hora_inicio TEXT,
+    hora_fim TEXT,
+    categoria TEXT NOT NULL DEFAULT 'OUTRO',
+    status TEXT NOT NULL DEFAULT 'PENDENTE',
+    local TEXT,
+    numero_pasta TEXT,
+    observacoes TEXT,
+    servidor_id TEXT,
+    servidor_email TEXT,
+    servidor_nome TEXT,
+    setor_alvo TEXT,
+    servidores_envolvidos JSONB DEFAULT '[]'::jsonb,
+    publicar_na_escala BOOLEAN DEFAULT FALSE,
+    escala_id TEXT,
+    criado_por_id TEXT,
+    criado_por_nome TEXT,
+    criado_por_cargo TEXT,
+    criado_em TIMESTAMPTZ DEFAULT NOW(),
+    atualizado_em TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agenda_itens_escopo_data ON public.agenda_itens (escopo, data);
+CREATE INDEX IF NOT EXISTS idx_agenda_itens_servidor_id ON public.agenda_itens (servidor_id);
+CREATE INDEX IF NOT EXISTS idx_agenda_itens_servidor_email ON public.agenda_itens (servidor_email);
+
+ALTER TABLE public.agenda_itens ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Permitir Acesso Completo Agenda Itens" ON public.agenda_itens;
+CREATE POLICY "Permitir Acesso Completo Agenda Itens" ON public.agenda_itens FOR ALL USING (true) WITH CHECK (true);
+
+ALTER TABLE public.escala ADD COLUMN IF NOT EXISTS texto_escala TEXT;
+ALTER TABLE public.escala ADD COLUMN IF NOT EXISTS periodo TEXT;
 
 
 

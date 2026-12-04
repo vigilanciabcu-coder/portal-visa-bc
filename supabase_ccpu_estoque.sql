@@ -44,33 +44,37 @@ CREATE TABLE IF NOT EXISTS public.ccpu_estoque_movimentacoes (
 
 -- 3. MIGRAÇÕES SEGURAS DE COLUNAS
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS categoria TEXT NOT NULL DEFAULT 'ISCA_RATICIDA';
+ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS setor TEXT NOT NULL DEFAULT 'CCPU';
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS unidade TEXT NOT NULL DEFAULT 'unidade';
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS quantidade_atual NUMERIC(12, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS estoque_minimo NUMERIC(12, 2) NOT NULL DEFAULT 10;
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS lote_atual TEXT;
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS validade_lote TEXT;
+ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS codigo_ca TEXT;
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS observacoes TEXT;
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS atualizado_em TIMESTAMP WITH TIME ZONE DEFAULT NOW();
 ALTER TABLE public.ccpu_estoque_itens ADD COLUMN IF NOT EXISTS atualizado_por TEXT;
 
+ALTER TABLE public.ccpu_estoque_movimentacoes ADD COLUMN IF NOT EXISTS setor TEXT DEFAULT 'CCPU';
 ALTER TABLE public.ccpu_estoque_movimentacoes ADD COLUMN IF NOT EXISTS protocolo_ocorrencia TEXT;
 ALTER TABLE public.ccpu_estoque_movimentacoes ADD COLUMN IF NOT EXISTS ocorrencia_id TEXT;
 ALTER TABLE public.ccpu_estoque_movimentacoes ADD COLUMN IF NOT EXISTS lote TEXT;
 
 -- 4. CARGA INICIAL DOS 8 INSUMOS OFICIAIS DA CCPU
-INSERT INTO public.ccpu_estoque_itens (id, nome, categoria, unidade, quantidade_atual, estoque_minimo, observacoes)
+INSERT INTO public.ccpu_estoque_itens (id, nome, categoria, setor, unidade, quantidade_atual, estoque_minimo, observacoes)
 VALUES
-    ('PARAFINADO', 'Parafinado', 'ISCA_RATICIDA', 'unidade', 0, 50, 'Bloco parafinado para raticida / bueiros e áreas úmidas'),
-    ('COLANTE', 'Colante', 'ISCA_RATICIDA', 'unidade', 0, 30, 'Placa / armadilha colante'),
-    ('EXTRUSADO', 'Extrusado', 'ISCA_RATICIDA', 'unidade', 0, 50, 'Isca extrusada em unidade'),
-    ('ISCA_FRESCA', 'Isca Fresca', 'ISCA_RATICIDA', 'unidade', 0, 40, 'Isca fresca / sachê de alta palatabilidade'),
-    ('GRANULADO', 'Granulado', 'INSUMO_QUIMICO', 'unidade', 0, 40, 'Isca / insumo granulado em unidade'),
-    ('GEL', 'Gel', 'INSUMO_QUIMICO', 'unidade', 0, 20, 'Aplicador / seringa de inseticida em gel'),
-    ('PO', 'Pó', 'INSUMO_QUIMICO', 'unidade', 0, 20, 'Insumo em pó seco / polvilhamento em unidade'),
-    ('LARVICIDA', 'Larvicida', 'LARVICIDA', 'litro', 0, 5, 'Larvicida líquido / biológico medido em litros')
+    ('PARAFINADO', 'Parafinado', 'ISCA_RATICIDA', 'CCPU', 'unidade', 0, 50, 'Bloco parafinado para raticida / bueiros e áreas úmidas'),
+    ('COLANTE', 'Colante', 'ISCA_RATICIDA', 'CCPU', 'unidade', 0, 30, 'Placa / armadilha colante'),
+    ('EXTRUSADO', 'Extrusado', 'ISCA_RATICIDA', 'CCPU', 'unidade', 0, 50, 'Isca extrusada em unidade'),
+    ('ISCA_FRESCA', 'Isca Fresca', 'ISCA_RATICIDA', 'CCPU', 'unidade', 0, 40, 'Isca fresca / sachê de alta palatabilidade'),
+    ('GRANULADO', 'Granulado', 'INSUMO_QUIMICO', 'CCPU', 'unidade', 0, 40, 'Isca / insumo granulado em unidade'),
+    ('GEL', 'Gel', 'INSUMO_QUIMICO', 'CCPU', 'unidade', 0, 20, 'Aplicador / seringa de inseticida em gel'),
+    ('PO', 'Pó', 'INSUMO_QUIMICO', 'CCPU', 'unidade', 0, 20, 'Insumo em pó seco / polvilhamento em unidade'),
+    ('LARVICIDA', 'Larvicida', 'LARVICIDA', 'CCPU', 'litro', 0, 5, 'Larvicida líquido / biológico medido em litros')
 ON CONFLICT (id) DO NOTHING;
 
 -- 5. ÍNDICES DE PERFORMANCE
+CREATE INDEX IF NOT EXISTS idx_ccpu_itens_setor ON public.ccpu_estoque_itens(setor);
 CREATE INDEX IF NOT EXISTS idx_ccpu_mov_item ON public.ccpu_estoque_movimentacoes(item_id);
 CREATE INDEX IF NOT EXISTS idx_ccpu_mov_tipo ON public.ccpu_estoque_movimentacoes(tipo);
 CREATE INDEX IF NOT EXISTS idx_ccpu_mov_data ON public.ccpu_estoque_movimentacoes(data_hora DESC);
