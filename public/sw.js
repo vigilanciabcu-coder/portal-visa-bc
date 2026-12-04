@@ -40,14 +40,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Ignora requisições de outros domínios, APIs, WebSockets, ou módulos internos do Vite
+  // Ignora requisições de outros domínios, APIs, WebSockets, fontes TSX ou módulos internos do Vite
   if (
     event.request.method !== 'GET' ||
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/@') ||
     url.pathname.includes('node_modules') ||
-    url.pathname.includes('vite')
+    url.pathname.includes('vite') ||
+    url.pathname.includes('warmup')
   ) {
     return;
   }
@@ -58,10 +60,22 @@ self.addEventListener('fetch', (event) => {
       .then((networkResponse) => {
         // Se a resposta for válida, armazena no cache em segundo plano de forma assíncrona
         if (networkResponse && networkResponse.status === 200) {
-          const clone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, clone).catch(() => {});
-          });
+          const contentType = networkResponse.headers.get('content-type') || '';
+          const cacheClone = networkResponse.clone();
+          if (contentType.includes('text/html')) {
+            const checkClone = networkResponse.clone();
+            checkClone.text().then((bodyText) => {
+              if (!bodyText.includes('warmup_start_time') && !bodyText.includes('__aistudio_warmup_failed')) {
+                caches.open(CACHE_NAME).then((cache) => {
+                  cache.put(event.request, cacheClone).catch(() => {});
+                });
+              }
+            }).catch(() => {});
+          } else {
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(event.request, cacheClone).catch(() => {});
+            });
+          }
         }
         return networkResponse;
       })
