@@ -16,6 +16,8 @@ interface HomeViewProps {
   onOpenIdeiasModal?: () => void;
   onOpenSolicitacaoMunicipe?: () => void;
   onOpenAcompanhamentoMunicipe?: () => void;
+  agendaStatus?: 'today' | 'tomorrow' | 'none';
+  agendaCount?: number;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -32,6 +34,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenIdeiasModal,
   onOpenSolicitacaoMunicipe,
   onOpenAcompanhamentoMunicipe,
+  agendaStatus = 'none',
+  agendaCount = 0,
 }) => {
   const [chatInput, setChatInput] = useState('');
   const [muralIndex, setMuralIndex] = useState(0);
@@ -78,6 +82,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
       onOpenIdeiasModal={onOpenIdeiasModal}
       onOpenSolicitacaoMunicipe={onOpenSolicitacaoMunicipe}
       onOpenAcompanhamentoMunicipe={onOpenAcompanhamentoMunicipe}
+      agendaStatus={agendaStatus}
+      agendaCount={agendaCount}
     />
   );
 };

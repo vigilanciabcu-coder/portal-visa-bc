@@ -3,6 +3,7 @@ import {
   UserProfile,
   UserRole,
   UserSetor,
+  AlmoxarifadoSetor,
   UserNivelAcesso,
   EscalaItem,
   RecadoMural,
@@ -12,12 +13,14 @@ import {
   PRESET_PAGINAS,
   isUserMaster,
   isUserDiretor,
+  getUserAlmoxarifadoScope,
   AuditoriaLogItem,
   ModuloAuditoria,
   ProcessoItem,
   AmostraLaboratorioItem,
   PontoColetaLaboratorio
 } from '../types';
+import { getAlmoxarifadoSetoresDisponiveis } from '../lib/ccpuEstoqueService';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { ConfirmModal } from './ConfirmModal';
 import { AutoLinkText } from './AutoLinkText';
@@ -165,6 +168,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
     data_nascimento: string;
     cargo: UserRole;
     setor: UserSetor;
+    setor_almoxarifado: AlmoxarifadoSetor;
     conselho_regional: string;
     nivel_acesso: UserNivelAcesso;
     matricula: string;
@@ -177,6 +181,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
     data_nascimento: '',
     cargo: 'FISCAL DE VIGILÂNCIA SANITÁRIA' as UserRole,
     setor: 'VIGILÂNCIA SANITÁRIA' as UserSetor,
+    setor_almoxarifado: 'CCPU',
     conselho_regional: '',
     nivel_acesso: 'VISA (FISCAL)' as UserNivelAcesso,
     matricula: '',
@@ -215,12 +220,20 @@ export const MasterView: React.FC<MasterViewProps> = ({
       }
     }
 
+    const scopeResolved = getUserAlmoxarifadoScope(u);
+    const resolvedSetorAlmox = u.setor_almoxarifado
+      ? u.setor_almoxarifado.toUpperCase()
+      : scopeResolved.hasFullControl
+      ? 'TODOS OS SETORES'
+      : scopeResolved.allowedSetor || 'CCPU';
+
     setUserForm({
       nome_completo: u.nome_completo,
       email: u.email,
       data_nascimento: u.data_nascimento || '',
       cargo: u.cargo,
       setor: u.setor || 'VIGILÂNCIA SANITÁRIA',
+      setor_almoxarifado: resolvedSetorAlmox,
       conselho_regional: u.conselho_regional || '',
       nivel_acesso: u.nivel_acesso || (isTargetMaster ? 'MASTER (TUDO)' : 'VISA (FISCAL)'),
       matricula: u.matricula || '',
@@ -239,6 +252,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
       data_nascimento: '',
       cargo: 'FISCAL DE VIGILÂNCIA SANITÁRIA',
       setor: 'VIGILÂNCIA SANITÁRIA',
+      setor_almoxarifado: 'CCPU',
       conselho_regional: '',
       nivel_acesso: 'VISA (FISCAL)',
       matricula: '',
@@ -306,6 +320,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
       data_nascimento: userForm.data_nascimento,
       cargo: userForm.cargo,
       setor: userForm.setor,
+      setor_almoxarifado: userForm.setor_almoxarifado || 'CCPU',
       conselho_regional: userForm.conselho_regional ? userForm.conselho_regional.trim().toUpperCase() : '',
       nivel_acesso: userForm.nivel_acesso,
       matricula: userForm.matricula ? userForm.matricula.trim() : `FIS-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -794,8 +809,8 @@ export const MasterView: React.FC<MasterViewProps> = ({
                 </select>
               </div>
 
-              <div className="md:col-span-3">
-                <label className="text-[10px] font-bold uppercase block mb-1 text-blue-600 dark:text-blue-400">Setor de Atuação</label>
+              <div className="md:col-span-2">
+                <label className="text-[10px] font-bold uppercase block mb-1 text-blue-600 dark:text-blue-400">Divisão de Atuação</label>
                 <select
                   value={userForm.setor}
                   onChange={(e) => setUserForm({ ...userForm, setor: e.target.value as UserSetor })}
@@ -808,10 +823,31 @@ export const MasterView: React.FC<MasterViewProps> = ({
               </div>
 
               <div className="md:col-span-2">
-                <label className="text-[10px] font-bold uppercase block mb-1 text-emerald-700 dark:text-emerald-400">Conselho Regional.</label>
+                <label className="text-[10px] font-bold uppercase block mb-1 text-indigo-600 dark:text-indigo-400">Setor (Almoxarifado)</label>
+                <select
+                  value={userForm.setor_almoxarifado}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const nextPerms =
+                      val && !userForm.paginas_permitidas.includes('ccpu_estoque')
+                        ? [...userForm.paginas_permitidas, 'ccpu_estoque']
+                        : userForm.paginas_permitidas;
+                    setUserForm({ ...userForm, setor_almoxarifado: val, paginas_permitidas: nextPerms });
+                  }}
+                  className="w-full font-bold text-xs border-indigo-300 dark:border-indigo-700 bg-indigo-50/50 dark:bg-indigo-950/30"
+                >
+                  <option value="TODOS OS SETORES">TODOS OS SETORES (Controle Completo)</option>
+                  {getAlmoxarifadoSetoresDisponiveis().map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-1">
+                <label className="text-[10px] font-bold uppercase block mb-1 text-emerald-700 dark:text-emerald-400">Conselho Reg.</label>
                 <input
                   type="text"
-                  placeholder="Ex: CRF/SC 3321..."
+                  placeholder="Ex: CRF/SC"
                   value={userForm.conselho_regional}
                   onChange={(e) => setUserForm({ ...userForm, conselho_regional: e.target.value })}
                   className="w-full font-bold text-xs uppercase"
@@ -1112,7 +1148,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
                     <th className="py-3.5 px-3 text-center">Matrícula</th>
                     <th className="py-3.5 px-3 text-center">Nascimento</th>
                     <th className="py-3.5 px-4">Cargo / Função</th>
-                    <th className="py-3.5 px-4">Setor</th>
+                    <th className="py-3.5 px-4">Divisão / Setor</th>
                     <th className="py-3.5 px-4 text-center">Nível de Acesso</th>
                     <th className="py-3.5 px-3 text-center">Páginas Autorizadas</th>
                     <th className="py-3.5 px-3 text-center">Senha Atual</th>
@@ -1122,6 +1158,12 @@ export const MasterView: React.FC<MasterViewProps> = ({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {users.map((u) => {
                     const nivel = u.nivel_acesso || (u.cargo === 'MASTER' || u.cargo === 'MASTER ADM' ? 'MASTER (TUDO)' : 'VISA (FISCAL)');
+                    const almoxScope = getUserAlmoxarifadoScope(u);
+                    const almoxLabel = u.setor_almoxarifado
+                      ? u.setor_almoxarifado
+                      : almoxScope.hasFullControl
+                      ? 'TODOS OS SETORES'
+                      : almoxScope.allowedSetor || 'CCPU';
                     return (
                     <tr key={u.id} className="hover:bg-blue-50/40 dark:hover:bg-slate-800/60 transition-colors">
                       <td className="py-3.5 px-4 font-black uppercase text-slate-900 dark:text-white whitespace-nowrap">
@@ -1157,17 +1199,22 @@ export const MasterView: React.FC<MasterViewProps> = ({
                         </div>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span
-                          className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-lg border inline-flex items-center gap-1 ${
-                            u.setor === 'VIGILÂNCIA AMBIENTAL'
-                              ? 'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/70 dark:text-teal-300 dark:border-teal-800'
-                              : u.setor === 'VIGILÂNCIA SANITÁRIA E AMBIENTAL'
-                              ? 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/70 dark:text-indigo-300 dark:border-indigo-800'
-                              : 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800'
-                          }`}
-                        >
-                          🏢 {u.setor || 'VIGILÂNCIA SANITÁRIA'}
-                        </span>
+                        <div className="flex flex-col gap-1 items-start">
+                          <span
+                            className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-lg border inline-flex items-center gap-1 ${
+                              u.setor === 'VIGILÂNCIA AMBIENTAL'
+                                ? 'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/70 dark:text-teal-300 dark:border-teal-800'
+                                : u.setor === 'VIGILÂNCIA SANITÁRIA E AMBIENTAL'
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/70 dark:text-indigo-300 dark:border-indigo-800'
+                                : 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800'
+                            }`}
+                          >
+                            🏢 {u.setor || 'VIGILÂNCIA SANITÁRIA'}
+                          </span>
+                          <span className="text-[9.5px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                            📦 Setor: {almoxLabel}
+                          </span>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-center whitespace-nowrap">
                         <span

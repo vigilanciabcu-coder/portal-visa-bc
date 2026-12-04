@@ -321,6 +321,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           contribuinte_id: matched.id,
           categoria_contribuinte: matched.categoria || 'EMPRESARIO',
           bairro: matched.bairro,
+          endereco: matched.endereco,
+          nome_proprietario: matched.nome_proprietario || matched.responsavel || '',
           telefone: matched.telefone,
           data_nascimento: '',
           cargo: `CONTRIBUINTE (${matched.categoria || 'EMPRESÁRIO'})`,

@@ -140,10 +140,14 @@ export const CadastroContribuinteModal: React.FC<CadastroContribuinteModalProps>
         if (data.razao) setRazaoSocial(data.razao);
         if (data.nome_fantasia) setNomeFantasia(data.nome_fantasia || data.razao);
         if (data.telefone && !telefone) setTelefone(data.telefone);
-        if (data.responsavel && !responsavel) setResponsavel(data.responsavel);
+        if (data.email && !email) setEmail(data.email);
+        const ownerFromApi = (data.nome_proprietario || data.responsavel || '').trim();
+        if (ownerFromApi && !responsavel) setResponsavel(ownerFromApi);
+        if (ownerFromApi && !nomeProprietario) setNomeProprietario(ownerFromApi);
         if (data.cnae) setRamoAtividade(data.cnae);
         if (data.rua_api) {
-          const endCompl = data.num_api ? `${data.rua_api}, ${data.num_api}` : data.rua_api;
+          const baseEnd = data.num_api ? `${data.rua_api}, ${data.num_api}` : data.rua_api;
+          const endCompl = data.complemento ? `${baseEnd} - ${data.complemento}` : baseEnd;
           setEndereco(endCompl);
         }
         if (data.bairro) {

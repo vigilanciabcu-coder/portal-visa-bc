@@ -883,61 +883,102 @@ Responda em tom formal, objetivo, estritamente em Português do Brasil.
     res.json({ sucesso: true, registro });
   });
 
-  // 8. Exportar código-fonte limpo do projeto em .zip (sem .env, node_modules, .git ou dist)
-  router.get('/project/export-zip', async (_req: Request, res: Response) => {
+  const collectProjectFilesForZip = (): Array<{ absPath: string; relPath: string }> => {
     const rootDir = process.cwd();
+    const excludeDirs = new Set(['node_modules', '.git', 'dist', '.next', '.aistudio', '.vercel', '__pycache__']);
+    const collected: Array<{ absPath: string; relPath: string }> = [];
+
+    const walkDir = (dir: string, relBase: string) => {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          if (
+            excludeDirs.has(entry.name) ||
+            relPath === 'public/assets/aistudio' ||
+            relPath.startsWith('public/assets/aistudio/')
+          ) {
+            continue;
+          }
+          walkDir(path.join(dir, entry.name), relPath);
+        } else if (entry.isFile()) {
+          if (
+            (entry.name.startsWith('.env') && entry.name !== '.env.example') ||
+            entry.name.endsWith('.log') ||
+            entry.name.endsWith('.tmp') ||
+            entry.name.endsWith('.zip')
+          ) {
+            continue;
+          }
+          collected.push({ absPath: path.join(dir, entry.name), relPath });
+        }
+      }
+    };
+
+    walkDir(rootDir, '');
+    collected.sort((a, b) => a.relPath.localeCompare(b.relPath));
+    return collected;
+  };
+
+  const MAX_FILES_PER_GITHUB_PART = 80;
+
+  router.get('/project/export-zip/info', (_req: Request, res: Response) => {
+    try {
+      const files = collectProjectFilesForZip();
+      const totalParts = Math.max(1, Math.ceil(files.length / MAX_FILES_PER_GITHUB_PART));
+      const chunkSize = Math.ceil(files.length / totalParts);
+      const parts = Array.from({ length: totalParts }, (_, idx) => {
+        const slice = files.slice(idx * chunkSize, (idx + 1) * chunkSize);
+        return { part: idx + 1, count: slice.length };
+      });
+      res.json({ totalFiles: files.length, totalParts, maxPerPart: MAX_FILES_PER_GITHUB_PART, parts });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erro ao listar arquivos do projeto.' });
+    }
+  });
+
+  // 8. Exportar código-fonte limpo do projeto em .zip (completo ou dividido em ?parte=1, ?parte=2 para GitHub Web <= 100 arquivos)
+  router.get('/project/export-zip', async (req: Request, res: Response) => {
+    const tmpListPath = path.join(
+      os.tmpdir(),
+      `portal-visa-list-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`
+    );
     const tmpZipPath = path.join(
       os.tmpdir(),
       `portal-visa-bc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.zip`
     );
 
-    const pyScript = `
-import os, sys, zipfile
-
-root = os.path.abspath(sys.argv[1])
-out_zip = os.path.abspath(sys.argv[2])
-
-EXCLUDE_DIRS = {'node_modules', '.git', 'dist', '.next', '.aistudio', '.vercel', '__pycache__'}
-
-def should_skip_dir(rel_dir):
-    norm = rel_dir.replace('\\\\', '/').strip('/')
-    if not norm or norm == '.':
-        return False
-    parts = norm.split('/')
-    if any(p in EXCLUDE_DIRS for p in parts):
-        return True
-    if norm == 'public/assets/aistudio' or norm.startswith('public/assets/aistudio/'):
-        return True
-    return False
-
-def should_skip_file(filename):
-    if filename.startswith('.env') and filename != '.env.example':
-        return True
-    if filename.endswith('.log') or filename.endswith('.tmp') or filename.endswith('.zip'):
-        return True
-    return False
-
-with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
-    for dirpath, dirnames, filenames in os.walk(root):
-        rel_dir = os.path.relpath(dirpath, root)
-        dirnames[:] = [
-            d for d in dirnames
-            if not should_skip_dir(d if rel_dir == '.' else os.path.join(rel_dir, d))
-        ]
-        if should_skip_dir(rel_dir):
-            continue
-        for fname in filenames:
-            if should_skip_file(fname):
-                continue
-            full_path = os.path.join(dirpath, fname)
-            rel_path = fname if rel_dir == '.' else os.path.join(rel_dir, fname)
-            zf.write(full_path, rel_path.replace('\\\\', '/'))
-`;
-
     try {
+      const allFiles = collectProjectFilesForZip();
+      const parteRaw = req.query.parte ?? req.query.part;
+      const parteNum = parteRaw !== undefined ? parseInt(String(parteRaw), 10) : NaN;
+      const totalParts = Math.max(1, Math.ceil(allFiles.length / MAX_FILES_PER_GITHUB_PART));
+      const chunkSize = Math.ceil(allFiles.length / totalParts);
+
+      let selectedFiles = allFiles;
+      let fileSuffix = '';
+
+      if (!isNaN(parteNum)) {
+        if (parteNum < 1 || parteNum > totalParts) {
+          return res.status(400).json({
+            error: `Parte ${parteNum} inválida. Total de partes disponíveis: ${totalParts}.`,
+          });
+        }
+        selectedFiles = allFiles.slice((parteNum - 1) * chunkSize, parteNum * chunkSize);
+        fileSuffix = `-parte${parteNum}-de-${totalParts}`;
+      }
+
       let zipBuffer: Buffer;
       try {
-        await execFileAsync('python3', ['-c', pyScript, rootDir, tmpZipPath], {
+        fs.writeFileSync(tmpListPath, JSON.stringify(selectedFiles), 'utf8');
+        const pyScript = `
+import json, sys, zipfile
+items = json.load(open(sys.argv[1], 'r', encoding='utf-8'))
+with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED) as zf:
+    for item in items:
+        zf.write(item['absPath'], item['relPath'])
+`;
+        await execFileAsync('python3', ['-c', pyScript, tmpListPath, tmpZipPath], {
           timeout: 25000,
         });
         zipBuffer = fs.readFileSync(tmpZipPath);
@@ -945,25 +986,9 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
         const JSZipModule = await import('jszip');
         const JSZip = (JSZipModule.default || JSZipModule) as any;
         const zip = new JSZip();
-        const excludeDirs = new Set(['node_modules', '.git', 'dist', '.next', '.aistudio', '.vercel', '__pycache__']);
-        const walkDir = (dir: string, relBase: string) => {
-          const entries = fs.readdirSync(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
-            if (entry.isDirectory()) {
-              if (excludeDirs.has(entry.name) || relPath === 'public/assets/aistudio' || relPath.startsWith('public/assets/aistudio/')) {
-                continue;
-              }
-              walkDir(path.join(dir, entry.name), relPath);
-            } else if (entry.isFile()) {
-              if ((entry.name.startsWith('.env') && entry.name !== '.env.example') || entry.name.endsWith('.log') || entry.name.endsWith('.tmp') || entry.name.endsWith('.zip')) {
-                continue;
-              }
-              zip.file(relPath, fs.readFileSync(path.join(dir, entry.name)));
-            }
-          }
-        };
-        walkDir(rootDir, '');
+        for (const item of selectedFiles) {
+          zip.file(item.relPath, fs.readFileSync(item.absPath));
+        }
         zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
       }
 
@@ -971,7 +996,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="portal-visa-bc-${stamp}.zip"`
+        `attachment; filename="portal-visa-bc${fileSuffix}-${stamp}.zip"`
       );
       res.setHeader('Content-Length', String(zipBuffer.length));
       res.send(zipBuffer);
@@ -982,6 +1007,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       });
     } finally {
       try {
+        if (fs.existsSync(tmpListPath)) fs.unlinkSync(tmpListPath);
         if (fs.existsSync(tmpZipPath)) fs.unlinkSync(tmpZipPath);
       } catch {
         // ignore cleanup error

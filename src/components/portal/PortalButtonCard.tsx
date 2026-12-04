@@ -21,12 +21,16 @@ interface PortalButtonCardProps {
   button: PortalButtonDef;
   onClick: () => void;
   todayDay?: number;
+  agendaStatus?: 'today' | 'tomorrow' | 'none';
+  agendaCount?: number;
 }
 
 export const PortalButtonCard: React.FC<PortalButtonCardProps> = ({
   button: b,
   onClick,
-  todayDay = new Date().getDate()
+  todayDay = new Date().getDate(),
+  agendaStatus = 'none',
+  agendaCount = 0,
 }) => {
   const renderCardGraphic = () => {
     if (b.view === 'portal_sinnc' || b.id === 'portal_sinnc' || b.img === 'sinnc-minimal') {
@@ -127,10 +131,44 @@ export const PortalButtonCard: React.FC<PortalButtonCardProps> = ({
       );
     }
     if (b.img === 'calendar') {
+      const headerBg =
+        agendaStatus === 'today'
+          ? '#DC2626'
+          : agendaStatus === 'tomorrow'
+          ? '#EA580C'
+          : '#475569';
+      const borderColor =
+        agendaStatus === 'today'
+          ? '#DC2626'
+          : agendaStatus === 'tomorrow'
+          ? '#EA580C'
+          : '#334155';
       return (
-        <div className="calendar-icon">
-          <div className="calendar-icon-header"></div>
-          <span className="calendar-icon-day">{todayDay}</span>
+        <div className="relative flex items-center justify-center">
+          <div className="calendar-icon" style={{ borderColor }}>
+            <div className="calendar-icon-header" style={{ backgroundColor: headerBg }} />
+            <span
+              className="calendar-icon-day"
+              style={{
+                color:
+                  agendaStatus === 'today'
+                    ? '#DC2626'
+                    : agendaStatus === 'tomorrow'
+                    ? '#EA580C'
+                    : '#1e293b',
+              }}
+            >
+              {todayDay}
+            </span>
+          </div>
+          {agendaStatus !== 'none' && agendaCount > 0 && (
+            <span
+              className="absolute -top-1.5 -right-2 px-1 min-w-[16px] h-4 rounded text-[9px] font-bold tabular-nums text-white flex items-center justify-center shadow"
+              style={{ backgroundColor: headerBg }}
+            >
+              {agendaCount}
+            </span>
+          )}
         </div>
       );
     }
@@ -233,7 +271,13 @@ export const PortalButtonCard: React.FC<PortalButtonCardProps> = ({
   return (
     <div
       onClick={onClick}
-      title={b.descricao || b.nome}
+      title={
+        b.img === 'calendar' && agendaStatus === 'today'
+          ? `Agenda · ${agendaCount} compromisso(s)/evento(s) hoje`
+          : b.img === 'calendar' && agendaStatus === 'tomorrow'
+          ? `Agenda · ${agendaCount} compromisso(s)/evento(s) para amanhã`
+          : b.descricao || b.nome
+      }
       className={`card-app relative group transition-all duration-200 hover:scale-[1.02] cursor-pointer select-none ${getBorderHighlightClass()}`}
     >
       {/* Badge Superior */}

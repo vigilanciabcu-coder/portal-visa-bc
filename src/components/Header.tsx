@@ -188,7 +188,7 @@ export const Header: React.FC<HeaderProps> = ({
               ? '🏪'
               : effectiveUserType === 'CONTABILIDADE'
               ? '🏢'
-              : currentUser ? currentUser.nome_completo.charAt(0) : '?'}
+              : currentUser ? (currentUser.nome_completo || '?').charAt(0) : '?'}
           </div>
         </div>
 

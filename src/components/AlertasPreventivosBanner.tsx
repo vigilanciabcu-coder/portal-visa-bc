@@ -49,11 +49,7 @@ export const AlertasPreventivosBanner: React.FC<AlertasPreventivosBannerProps> =
 }) => {
   const [expandido, setExpandido] = useState(false);
   const [abaAlerta, setAbaAlerta] = useState<'prazos' | 'agua'>('prazos');
-
-  // Segurança adicional: exibição estritamente restrita a Master e Diretores
-  if (currentUser && !isUserMaster(currentUser) && !isUserDiretor(currentUser)) {
-    return null;
-  }
+  const isAuthorized = !currentUser || isUserMaster(currentUser) || isUserDiretor(currentUser);
 
   // 1. Processa Notificações com Prazo de Adequação Vencido
   const alertasNotificacoes = useMemo<AlertaNotificacaoItem[]>(() => {
@@ -154,7 +150,7 @@ export const AlertasPreventivosBanner: React.FC<AlertasPreventivosBannerProps> =
 
   const totalAlertas = alertasNotificacoes.length + alertasAgua.length;
 
-  if (totalAlertas === 0) return null;
+  if (!isAuthorized || totalAlertas === 0) return null;
 
   return (
     <div className="bg-gradient-to-r from-red-950/90 via-slate-900 to-amber-950/90 border border-red-500/50 rounded-2xl shadow-xl overflow-hidden mb-4 animate-fadeIn text-slate-100">

@@ -89,6 +89,13 @@ import {
   seedInitialPontosColetaIfEmpty,
   deletePontoColetaFromSupabase
 } from './lib/supabaseService';
+import {
+  CAPA_AGENDA_EVENT,
+  getAgendaHojeSummary,
+  loadCapaAgendaItens,
+  subscribeCapaAgendaRealtime,
+  syncCapaAgendaFromSupabase,
+} from './lib/capaAgendaService';
 
 import {
   fetchProcessosFromSheets,
@@ -262,132 +269,150 @@ export default function App() {
 
   // Sync com Supabase no carregamento
   useEffect(() => {
+    let active = true;
     async function loadSupabaseData() {
-      const remoteUsers = await fetchOperadoresFromSupabase();
-      if (remoteUsers && remoteUsers.length > 0) {
-        setUsers(remoteUsers);
-      } else {
-        // Se a tabela no Supabase estiver vazia, popula com os usuários padrão
-        await seedInitialOperadoresIfEmpty(INITIAL_USERS);
-      }
+      try {
+        await Promise.allSettled([
+          (async () => {
+            const remoteUsers = await fetchOperadoresFromSupabase();
+            if (!active) return;
+            if (remoteUsers && remoteUsers.length > 0) {
+              setUsers(remoteUsers);
+            } else {
+              await seedInitialOperadoresIfEmpty(INITIAL_USERS);
+            }
+          })(),
+          (async () => {
+            const remoteFisc = await fetchFiscalizacoesFromSupabase();
+            if (active && remoteFisc && remoteFisc.length > 0) {
+              setFiscalizacoes(remoteFisc);
+            }
+          })(),
+          (async () => {
+            const remoteEscalas = await fetchEscalasFromSupabase();
+            if (active && remoteEscalas && remoteEscalas.length > 0) {
+              setEscala(remoteEscalas);
+              localStorage.setItem('visa_escala', JSON.stringify(remoteEscalas));
+            }
+          })(),
+          (async () => {
+            await syncCapaAgendaFromSupabase();
+            if (active) {
+              setAgendaSyncVersion((v) => v + 1);
+            }
+          })(),
+          (async () => {
+            const remoteProcSupabase = await fetchProcessosFromSupabase();
+            if (!active) return;
+            if (remoteProcSupabase && remoteProcSupabase.length > 0) {
+              const localProcs: ProcessoItem[] = (() => {
+                try {
+                  return JSON.parse(localStorage.getItem('visa_processos') || '[]');
+                } catch {
+                  return [];
+                }
+              })();
+              const localMap = new Map(localProcs.map(lp => [lp.num_processo || lp.id, lp]));
 
-      // Carrega fiscalizações do Supabase se existirem
-      const remoteFisc = await fetchFiscalizacoesFromSupabase();
-      if (remoteFisc && remoteFisc.length > 0) {
-        setFiscalizacoes(remoteFisc);
-      }
-
-      // Carrega escalas de plantão do Supabase se existirem
-      const remoteEscalas = await fetchEscalasFromSupabase();
-      if (remoteEscalas && remoteEscalas.length > 0) {
-        setEscala(remoteEscalas);
-        localStorage.setItem('visa_escala', JSON.stringify(remoteEscalas));
-      }
-
-      // Carrega processos do Supabase (tabela processos) e sincroniza com Sheets
-      const remoteProcSupabase = await fetchProcessosFromSupabase();
-      if (remoteProcSupabase && remoteProcSupabase.length > 0) {
-        const localProcs: ProcessoItem[] = (() => {
-          try {
-            return JSON.parse(localStorage.getItem('visa_processos') || '[]');
-          } catch {
-            return [];
-          }
-        })();
-        const localMap = new Map(localProcs.map(lp => [lp.num_processo || lp.id, lp]));
-
-        const mappedProcs = remoteProcSupabase.map((p: any) => {
-          const localItem = localMap.get(p.num_processo || p.id);
-          return {
-            id: p.id,
-            num_processo: p.num_processo,
-            data_protocolo: p.data_protocolo,
-            cnpj_cpf: p.cnpj_cpf,
-            razao_social: p.razao_social,
-            nome_fantasia: p.nome_fantasia,
-            assunto: p.assunto,
-            bairro: p.bairro,
-            endereco: p.endereco,
-            fiscal_responsavel: p.fiscal_responsavel,
-            status: p.status,
-            validade: p.validade,
-            observacoes: p.observacoes,
-            cnaes: p.cnaes || [],
-            setor: p.setor,
-            motivacao: p.motivacao,
-            data_entrada: p.data_entrada,
-            data_1doc: p.data_1doc,
-            venc_1doc: p.venc_1doc,
-            prot_1doc: p.prot_1doc,
-            pasta: p.pasta,
-            cep: p.cep,
-            numero_complemento: p.numero_complemento,
-            situacao_cadastral: p.situacao_cadastral,
-            motivo_situacao: p.motivo_situacao,
-            data_situacao: p.data_situacao,
-            venc_licenca: p.venc_licenca,
-            grau_risco: p.grau_risco,
-            data_entregue_fiscal: p.data_entregue_fiscal,
-            agendado_para: p.agendado_para,
-            conclusao: p.conclusao,
-            pas: p.pas,
-            pareceres: (Array.isArray(p.pareceres) && p.pareceres.length > 0)
-              ? p.pareceres
-              : (localItem?.pareceres || []),
-            tramitacoes: (Array.isArray(p.tramitacoes) && p.tramitacoes.length > 0)
-              ? p.tramitacoes
-              : (localItem?.tramitacoes || []),
-            servidores: (Array.isArray(p.servidores) && p.servidores.length > 0)
-              ? p.servidores
-              : (localItem?.servidores || [])
-          };
-        });
-        setProcessos(mappedProcs);
-        localStorage.setItem('visa_processos', JSON.stringify(mappedProcs));
-      } else {
-        // Fallback: Carrega processos do Google Sheets se existirem
-        const remoteProc = await fetchProcessosFromSheets();
-        if (remoteProc && remoteProc.length > 0) {
-          setProcessos(remoteProc);
-          localStorage.setItem('visa_processos', JSON.stringify(remoteProc));
-        }
-      }
-
-      // Carrega mensagens do chat do Supabase (portal_chat)
-      const remoteChat = await fetchChatFromSupabase();
-      if (remoteChat && remoteChat.length > 0) {
-        setChat(remoteChat);
-        localStorage.setItem('visa_chat', JSON.stringify(remoteChat));
-      }
-
-      // Carrega recados do mural do Supabase (mural)
-      const remoteMural = await fetchMuralFromSupabase();
-      if (remoteMural && remoteMural.length > 0) {
-        setMural(remoteMural);
-        localStorage.setItem('visa_mural', JSON.stringify(remoteMural));
-      }
-
-      // Carrega amostras do laboratório do Supabase
-      const remoteLab = await fetchLaboratorioFromSupabase();
-      if (remoteLab && remoteLab.length > 0) {
-        setAmostrasLaboratorio(remoteLab);
-        localStorage.setItem('visa_laboratorio', JSON.stringify(remoteLab));
-      } else {
-        // Se vazio no Supabase, tenta semear com as amostras existentes
-        await seedInitialLaboratorioIfEmpty(INITIAL_LABORATORIO);
-      }
-
-      // Carrega pontos de coleta do Supabase
-      const remotePontos = await fetchPontosColetaFromSupabase();
-      if (remotePontos && remotePontos.length > 0) {
-        setPontosColeta(remotePontos);
-        localStorage.setItem('visa_pontos_coleta', JSON.stringify(remotePontos));
-      } else {
-        // Se vazio no Supabase, tenta semear os pontos iniciais
-        await seedInitialPontosColetaIfEmpty(INITIAL_PONTOS_COLETA);
+              const mappedProcs = remoteProcSupabase.map((p: any) => {
+                const localItem = localMap.get(p.num_processo || p.id);
+                return {
+                  id: p.id,
+                  num_processo: p.num_processo,
+                  data_protocolo: p.data_protocolo,
+                  cnpj_cpf: p.cnpj_cpf,
+                  razao_social: p.razao_social,
+                  nome_fantasia: p.nome_fantasia,
+                  assunto: p.assunto,
+                  bairro: p.bairro,
+                  endereco: p.endereco,
+                  fiscal_responsavel: p.fiscal_responsavel,
+                  status: p.status,
+                  validade: p.validade,
+                  observacoes: p.observacoes,
+                  cnaes: p.cnaes || [],
+                  setor: p.setor,
+                  motivacao: p.motivacao,
+                  data_entrada: p.data_entrada,
+                  data_1doc: p.data_1doc,
+                  venc_1doc: p.venc_1doc,
+                  prot_1doc: p.prot_1doc,
+                  pasta: p.pasta,
+                  cep: p.cep,
+                  numero_complemento: p.numero_complemento,
+                  situacao_cadastral: p.situacao_cadastral,
+                  motivo_situacao: p.motivo_situacao,
+                  data_situacao: p.data_situacao,
+                  venc_licenca: p.venc_licenca,
+                  grau_risco: p.grau_risco,
+                  data_entregue_fiscal: p.data_entregue_fiscal,
+                  agendado_para: p.agendado_para,
+                  conclusao: p.conclusao,
+                  pas: p.pas,
+                  pareceres: (Array.isArray(p.pareceres) && p.pareceres.length > 0)
+                    ? p.pareceres
+                    : (localItem?.pareceres || []),
+                  tramitacoes: (Array.isArray(p.tramitacoes) && p.tramitacoes.length > 0)
+                    ? p.tramitacoes
+                    : (localItem?.tramitacoes || []),
+                  servidores: (Array.isArray(p.servidores) && p.servidores.length > 0)
+                    ? p.servidores
+                    : (localItem?.servidores || [])
+                };
+              });
+              setProcessos(mappedProcs);
+              localStorage.setItem('visa_processos', JSON.stringify(mappedProcs));
+            } else {
+              const remoteProc = await fetchProcessosFromSheets();
+              if (active && remoteProc && remoteProc.length > 0) {
+                setProcessos(remoteProc);
+                localStorage.setItem('visa_processos', JSON.stringify(remoteProc));
+              }
+            }
+          })(),
+          (async () => {
+            const remoteChat = await fetchChatFromSupabase();
+            if (active && remoteChat && remoteChat.length > 0) {
+              setChat(remoteChat);
+              localStorage.setItem('visa_chat', JSON.stringify(remoteChat));
+            }
+          })(),
+          (async () => {
+            const remoteMural = await fetchMuralFromSupabase();
+            if (active && remoteMural && remoteMural.length > 0) {
+              setMural(remoteMural);
+              localStorage.setItem('visa_mural', JSON.stringify(remoteMural));
+            }
+          })(),
+          (async () => {
+            const remoteLab = await fetchLaboratorioFromSupabase();
+            if (!active) return;
+            if (remoteLab && remoteLab.length > 0) {
+              setAmostrasLaboratorio(remoteLab);
+              localStorage.setItem('visa_laboratorio', JSON.stringify(remoteLab));
+            } else {
+              await seedInitialLaboratorioIfEmpty(INITIAL_LABORATORIO);
+            }
+          })(),
+          (async () => {
+            const remotePontos = await fetchPontosColetaFromSupabase();
+            if (!active) return;
+            if (remotePontos && remotePontos.length > 0) {
+              setPontosColeta(remotePontos);
+              localStorage.setItem('visa_pontos_coleta', JSON.stringify(remotePontos));
+            } else {
+              await seedInitialPontosColetaIfEmpty(INITIAL_PONTOS_COLETA);
+            }
+          })(),
+        ]);
+      } catch (err) {
+        console.warn('Erro durante sincronização inicial com Supabase:', err);
       }
     }
-    loadSupabaseData();
+    void loadSupabaseData();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Realtime & Polling Sync para o Chat Interno (portal_chat)
@@ -448,6 +473,38 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('visa_chat', JSON.stringify(chat));
   }, [chat]);
+
+  const [agendaSyncVersion, setAgendaSyncVersion] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setAgendaSyncVersion((v) => v + 1);
+    const unsub = subscribeCapaAgendaRealtime(bump);
+    window.addEventListener(CAPA_AGENDA_EVENT, bump);
+    window.addEventListener('storage', bump);
+    return () => {
+      unsub();
+      window.removeEventListener(CAPA_AGENDA_EVENT, bump);
+      window.removeEventListener('storage', bump);
+    };
+  }, []);
+
+  const agendaAlert = useMemo(() => {
+    const summary = getAgendaHojeSummary({
+      currentUser,
+      users,
+      processos,
+      escala,
+      agendaItens: loadCapaAgendaItens(),
+    });
+    if (summary.temCompromissoHoje) {
+      return { status: 'today' as const, count: summary.totalHoje };
+    }
+    if (summary.temCompromissoAmanha) {
+      return { status: 'tomorrow' as const, count: summary.totalAmanha };
+    }
+    return { status: 'none' as const, count: 0 };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser, users, processos, escala, agendaSyncVersion]);
 
   // Estrutura de dados unificada para backup e exportação CSV
   const systemBackupData = useMemo(() => {
@@ -593,7 +650,7 @@ export default function App() {
     localStorage.setItem('visa_feiras', JSON.stringify(items));
   };
 
-  const handleSaveEscalaItem = async (item: EscalaItem) => {
+  const handleSaveEscalaItem = async (item: EscalaItem): Promise<EscalaItem | void> => {
     setEscala((prev) => {
       const idx = prev.findIndex((x) => x.id === item.id);
       let updated: EscalaItem[];
@@ -610,8 +667,13 @@ export default function App() {
     // Salva na tabela escala do Supabase
     const saved = await saveEscalaToSupabase(item);
     if (saved && saved.id !== item.id) {
-      setEscala((prev) => prev.map((x) => (x.id === item.id ? saved : x)));
+      setEscala((prev) => {
+        const updated = prev.map((x) => (x.id === item.id ? saved : x));
+        localStorage.setItem('visa_escala', JSON.stringify(updated));
+        return updated;
+      });
     }
+    return saved || item;
   };
 
   const handleDeleteEscalaItem = async (itemId: string) => {
@@ -692,7 +754,7 @@ export default function App() {
       return updated;
     });
 
-    // Salva permissões no mapa local dedicado
+    // Salva permissões e setor de almoxarifado no mapa local dedicado
     if (Array.isArray(user.paginas_permitidas)) {
       try {
         const permsMap = JSON.parse(localStorage.getItem('visa_operadores_permissoes') || '{}');
@@ -701,6 +763,16 @@ export default function App() {
         localStorage.setItem('visa_operadores_permissoes', JSON.stringify(permsMap));
       } catch (e) {
         console.warn('Erro ao atualizar visa_operadores_permissoes:', e);
+      }
+    }
+    if (user.setor_almoxarifado) {
+      try {
+        const setoresMap = JSON.parse(localStorage.getItem('visa_operadores_setor_almoxarifado') || '{}');
+        if (user.id) setoresMap[user.id] = user.setor_almoxarifado;
+        if (user.email) setoresMap[user.email.toLowerCase()] = user.setor_almoxarifado;
+        localStorage.setItem('visa_operadores_setor_almoxarifado', JSON.stringify(setoresMap));
+      } catch (e) {
+        console.warn('Erro ao atualizar visa_operadores_setor_almoxarifado:', e);
       }
     }
 
@@ -714,12 +786,13 @@ export default function App() {
     if (savedRemote) {
       const remote = await fetchOperadoresFromSupabase();
       if (remote && remote.length > 0) {
-        // Assegura que o operador atualizado mantenha suas permissões customizadas
+        // Assegura que o operador atualizado mantenha suas permissões e setor customizados
         const merged = remote.map((r) => {
           if (r.id === user.id || r.email.toLowerCase() === user.email.toLowerCase()) {
             return {
               ...r,
-              paginas_permitidas: user.paginas_permitidas ?? r.paginas_permitidas
+              paginas_permitidas: user.paginas_permitidas ?? r.paginas_permitidas,
+              setor_almoxarifado: user.setor_almoxarifado ?? r.setor_almoxarifado
             };
           }
           return r;
@@ -925,6 +998,7 @@ export default function App() {
           onSaveProcesso={handleSaveProcesso}
           onSaveFiscalizacao={handleSaveFiscalizacao}
           onSaveEscalaItem={handleSaveEscalaItem}
+          onDeleteEscalaItem={handleDeleteEscalaItem}
           onSaveFeirante={handleSaveFeirante}
           onSaveUser={handleSaveUser}
           onDeleteUser={handleDeleteUser}
@@ -964,6 +1038,8 @@ export default function App() {
             onOpenExternal={handleOpenExternal}
             onOpenPwaModal={() => setModalPwaOpen(true)}
             onOpenBackupModal={() => setBackupModalOpen(true)}
+            agendaStatus={agendaAlert.status}
+            agendaCount={agendaAlert.count}
           />
 
           {/* Main Display Area */}
@@ -1011,6 +1087,8 @@ export default function App() {
                     setModalSolicitacaoMunicipeOpen(true);
                   }}
                   onOpenAcompanhamentoMunicipe={() => setModalAcompanhamentoMunicipeOpen(true)}
+                  agendaStatus={agendaAlert.status}
+                  agendaCount={agendaAlert.count}
                 />
               )}
 
