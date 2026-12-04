@@ -26,19 +26,93 @@ app.get('/api/cnpj/:cnpj', async (req, res) => {
     res.status(400).json({ error: 'CNPJ inválido' });
     return;
   }
+  const formatCep = (rawCep: string | number | undefined): string => {
+    if (!rawCep) return '';
+    const digits = String(rawCep).replace(/\D/g, '').slice(0, 8);
+    return digits.length === 8 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits;
+  };
+  const extractOwner = (qsaList: any[] | undefined, razaoRaw: string | undefined, meiOrEi: boolean): string => {
+    const qsa = Array.isArray(qsaList) ? qsaList : [];
+    if (qsa.length > 0) {
+      const pref =
+        qsa.find((s) => {
+          const qual = String(s?.qualificacao_socio || s?.qual || s?.qualificacao?.descricao || '').toUpperCase();
+          return qual.includes('ADMINISTRADOR') || qual.includes('TITULAR') || qual.includes('PRESIDENTE');
+        }) || qsa[0];
+      const nome = String(pref?.nome_socio || pref?.nome || '').trim();
+      if (nome) return nome;
+    }
+    const r = String(razaoRaw || '').trim();
+    if ((meiOrEi || /^\d{2}\.\d{3}\.\d{3}\s+/.test(r) || /\s+\d{11}$/.test(r)) && r) {
+      return r
+        .replace(/^\d{2}\.\d{3}\.\d{3}\s+/, '')
+        .replace(/\s+\d{11}$/, '')
+        .replace(/\s+\d{3}\.\d{3}\.\d{3}-\d{2}$/, '')
+        .trim();
+    }
+    return '';
+  };
+
+  const reqHeaders = { 'User-Agent': 'PortalVISA-BC/1.0', Accept: 'application/json' };
+  for (const url of [`https://minhareceita.org/${cnpjClean}`, `https://brasilapi.com.br/api/cnpj/v1/${cnpjClean}`]) {
+    try {
+      const apiRes = await fetch(url, { headers: reqHeaders, signal: AbortSignal.timeout(2500) });
+      if (apiRes.ok) {
+        const d = await apiRes.json();
+        const owner = extractOwner(
+          d.qsa,
+          d.razao_social,
+          Boolean(d.opcao_pelo_mei) || String(d.natureza_juridica || '').toUpperCase().includes('EMPRES')
+        );
+        res.json({
+          razao: d.razao_social || d.nome_fantasia || 'ESTABELECIMENTO CADASTRADO',
+          nome_fantasia: d.nome_fantasia || d.razao_social || 'ESTABELECIMENTO BC',
+          municipio: d.municipio || 'BALNEÁRIO CAMBORIÚ',
+          estado: d.uf || 'SC',
+          cep: formatCep(d.cep) || '88330-000',
+          rua_api: `${d.descricao_tipo_de_logradouro || ''} ${d.logradouro || ''}`.trim() || 'AVENIDA BRASIL',
+          num_api: d.numero || 'S/N',
+          complemento: d.complemento || '',
+          bairro: d.bairro || 'Centro',
+          cnae: d.cnae_fiscal_descricao || 'Alimentação e Serviços Diversos',
+          responsavel: owner || 'RESPONSÁVEL CADASTRADO',
+          nome_proprietario: owner || '',
+          telefone: d.ddd_telefone_1 ? `(${d.ddd_telefone_1.slice(0, 2)}) ${d.ddd_telefone_1.slice(2)}` : '',
+          email: d.email || '',
+        });
+        return;
+      }
+    } catch {
+      // try next provider
+    }
+  }
+
   try {
     const apiRes = await fetch(`https://publica.cnpj.ws/cnpj/${cnpjClean}`, {
-      headers: { 'User-Agent': 'PortalVISA-BC/1.0' }
+      headers: reqHeaders,
+      signal: AbortSignal.timeout(2500),
     });
     if (apiRes.ok) {
       const data = await apiRes.json();
+      const owner = extractOwner(
+        data.socios,
+        data.razao_social,
+        String(data.natureza_juridica?.descricao || '').toUpperCase().includes('EMPRES')
+      );
       res.json({
         razao: data.razao_social || data.estabelecimento?.nome_fantasia || 'ESTABELECIMENTO CADASTRADO',
+        nome_fantasia: data.estabelecimento?.nome_fantasia || data.razao_social || 'ESTABELECIMENTO BC',
         municipio: data.estabelecimento?.cidade?.nome || 'BALNEÁRIO CAMBORIÚ',
         estado: data.estabelecimento?.estado?.sigla || 'SC',
+        cep: formatCep(data.estabelecimento?.cep) || '88330-000',
         rua_api: `${data.estabelecimento?.tipo_logradouro || ''} ${data.estabelecimento?.logradouro || ''}`.trim(),
         num_api: data.estabelecimento?.numero || 'S/N',
-        cnae: data.estabelecimento?.atividade_principal?.descricao || 'Alimentação e Serviços Diversos'
+        complemento: data.estabelecimento?.complemento || '',
+        bairro: data.estabelecimento?.bairro || 'Centro',
+        cnae: data.estabelecimento?.atividade_principal?.descricao || 'Alimentação e Serviços Diversos',
+        responsavel: owner || 'RESPONSÁVEL CADASTRADO',
+        nome_proprietario: owner || '',
+        email: data.estabelecimento?.email || '',
       });
       return;
     }
@@ -51,7 +125,10 @@ app.get('/api/cnpj/:cnpj', async (req, res) => {
     estado: 'SC',
     rua_api: 'AVENIDA BRASIL',
     num_api: '1500',
-    cnae: '5611-2/01 Restaurantes e similares / Comércio Alimentos'
+    bairro: 'Centro',
+    cnae: '5611-2/01 Restaurantes e similares / Comércio Alimentos',
+    responsavel: 'PROPRIETÁRIO RESPONSÁVEL',
+    nome_proprietario: '',
   });
 });
 
